@@ -1,0 +1,424 @@
+==> Update verification pubkey: INJECTED (ed25519)
+==> Version: 0.0.1-beta.12 (466655c623719b3971d83d83171858972a08df83, 2026-12-08T00:25:32Z)
+==> Building frontend...
+
+added 472 packages, and audited 473 packages in 15s
+
+126 packages are looking for funding
+  run `npm fund` for details
+
+33 vulnerabilities (19 moderate, 12 high, 2 critical)
+
+To address issues that do not require attention, run:
+  npm audit fix
+
+To address all issues (including breaking changes), run:
+  npm audit fix --force
+
+Run `npm audit` for details.
+
+> web@0.0.0 build
+> run-p type-check "build-only {@}" --
+
+
+> web@0.0.0 build-only
+> vite build
+
+
+> web@0.0.0 type-check
+> vue-tsc --build
+
+[36mvite v8.0.16 [32mbuilding client environment for production...[36m[39m
+[2Ktransforming...✓ 6892 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/inter-vietnamese-400-normal-DMkecbls.woff2        4.97 kB
+dist/assets/inter-vietnamese-600-normal-Cc8MFFhd.woff2        5.10 kB
+dist/assets/inter-vietnamese-700-normal-DlLaEgI2.woff2        5.10 kB
+dist/assets/inter-vietnamese-500-normal-DOriooB6.woff2        5.11 kB
+dist/assets/inter-greek-ext-400-normal-DGGRlc-M.woff2         5.26 kB
+dist/assets/inter-greek-ext-500-normal-C4iEst2y.woff2         5.42 kB
+dist/assets/inter-greek-ext-600-normal-DRtmH8MT.woff2         5.43 kB
+dist/assets/inter-greek-ext-700-normal-qfdV9bQt.woff2         5.44 kB
+dist/assets/inter-vietnamese-400-normal-Bbgyi5SW.woff         6.50 kB
+dist/assets/inter-vietnamese-500-normal-mJboJaSs.woff         6.59 kB
+dist/assets/inter-vietnamese-700-normal-BZaoP0fm.woff         6.63 kB
+dist/assets/inter-vietnamese-600-normal-BuLX-rYi.woff         6.64 kB
+dist/assets/inter-greek-ext-400-normal-KugGGMne.woff          7.06 kB
+dist/assets/inter-greek-ext-500-normal-2j5mBUwD.woff          7.19 kB
+dist/assets/inter-greek-ext-600-normal-B8X0CLgF.woff          7.21 kB
+dist/assets/inter-greek-ext-700-normal-BoQ6DsYi.woff          7.21 kB
+dist/assets/inter-cyrillic-400-normal-obahsSVq.woff2          7.71 kB
+dist/assets/inter-greek-400-normal-B4URO6DV.woff2             7.77 kB
+dist/assets/inter-cyrillic-500-normal-BasfLYem.woff2          7.90 kB
+dist/assets/inter-cyrillic-700-normal-CjBOestx.woff2          7.90 kB
+dist/assets/inter-greek-500-normal-BIZE56-Y.woff2             7.92 kB
+dist/assets/inter-greek-700-normal-C3JjAnD8.woff2             7.92 kB
+dist/assets/inter-greek-600-normal-plRanbMR.woff2             7.94 kB
+dist/assets/inter-cyrillic-600-normal-CWCymEST.woff2          7.97 kB
+dist/index.html                                               8.85 kB │ gzip:   2.11 kB
+dist/assets/inter-cyrillic-400-normal-HOLc17fK.woff           9.78 kB
+dist/assets/inter-cyrillic-700-normal-DrXBdSj3.woff           9.91 kB
+dist/assets/inter-greek-400-normal-q2sYcFCs.woff              9.92 kB
+dist/assets/inter-cyrillic-600-normal-4D_pXhcN.woff           9.93 kB
+dist/assets/inter-cyrillic-500-normal-CxZf_p3X.woff           9.94 kB
+dist/assets/inter-greek-500-normal-Xzm54t5V.woff              9.98 kB
+dist/assets/inter-greek-700-normal-BUv2fZ6O.woff              9.98 kB
+dist/assets/inter-greek-600-normal-BZpKdvQh.woff             10.03 kB
+dist/assets/inter-cyrillic-ext-400-normal-BQZuk6qB.woff2     10.23 kB
+dist/assets/inter-cyrillic-ext-500-normal-B0yAr1jD.woff2     10.43 kB
+dist/assets/inter-cyrillic-ext-600-normal-Dfes3d0z.woff2     10.48 kB
+dist/assets/inter-cyrillic-ext-700-normal-BjwYoWNd.woff2     10.49 kB
+dist/assets/inter-cyrillic-ext-400-normal-DQukG94-.woff      13.33 kB
+dist/assets/inter-cyrillic-ext-700-normal-LO58E6JB.woff      13.40 kB
+dist/assets/inter-cyrillic-ext-500-normal-BmqWE9Dz.woff      13.45 kB
+dist/assets/inter-cyrillic-ext-600-normal-Bcila6Z-.woff      13.46 kB
+dist/assets/inter-latin-400-normal-C38fXH4l.woff2            23.66 kB
+dist/assets/inter-latin-500-normal-Cerq10X2.woff2            24.27 kB
+dist/assets/inter-latin-700-normal-Yt3aPRUw.woff2            24.35 kB
+dist/assets/inter-latin-600-normal-LgqL8muc.woff2            24.45 kB
+dist/assets/inter-latin-400-normal-CyCys3Eg.woff             30.69 kB
+dist/assets/inter-latin-600-normal-CiBQ2DWP.woff             31.26 kB
+dist/assets/inter-latin-500-normal-BL9OpVg8.woff             31.28 kB
+dist/assets/inter-latin-700-normal-BLAVimhd.woff             31.32 kB
+dist/assets/geist-sans-latin-400-normal-gapTbOY8.woff2       33.40 kB
+dist/assets/geist-sans-latin-500-normal-uokXdC-Q.woff2       34.71 kB
+dist/assets/inter-latin-ext-400-normal-C1nco2VV.woff2        35.00 kB
+dist/assets/geist-sans-latin-600-normal-DFOURf8L.woff2       35.29 kB
+dist/assets/geist-sans-latin-700-normal-BmN9tIp5.woff2       35.48 kB
+dist/assets/inter-latin-ext-500-normal-CV4jyFjo.woff2        36.02 kB
+dist/assets/inter-latin-ext-700-normal-Ca8adRJv.woff2        36.24 kB
+dist/assets/inter-latin-ext-600-normal-D2bJ5OIk.woff2        36.26 kB
+dist/assets/geist-sans-latin-400-normal-BOaIZNA2.woff        38.91 kB
+dist/assets/geist-sans-latin-500-normal-CN2lyvyL.woff        40.52 kB
+dist/assets/geist-sans-latin-600-normal-CA1yjETN.woff        41.20 kB
+dist/assets/geist-sans-latin-700-normal-CjScfYeH.woff        41.39 kB
+dist/assets/inter-latin-ext-400-normal-77YHD8bZ.woff         47.56 kB
+dist/assets/inter-latin-ext-500-normal-BxGbmqWO.woff         48.49 kB
+dist/assets/inter-latin-ext-700-normal-TidjK2hL.woff         48.63 kB
+dist/assets/inter-latin-ext-600-normal-CIVaiw4L.woff         48.66 kB
+dist/assets/codicon-ngg6Pgfi.ttf                            121.97 kB
+dist/assets/editor.worker-Cn2oRESe.js                       279.94 kB
+dist/assets/json.worker-BkJRGcCJ.js                         409.21 kB
+dist/assets/html.worker-BO6WuOEO.js                         719.57 kB
+dist/assets/css.worker-CvXBzhp8.js                        1,054.62 kB
+dist/assets/ts.worker-B0J26iPs.js                         6,895.04 kB
+dist/assets/SessionReplayModal-DRnICo3S.css                   0.14 kB │ gzip:   0.12 kB
+dist/assets/async-component-ii8NQuly.css                      0.23 kB │ gzip:   0.18 kB
+dist/assets/ChangeStreamPanel-BChp85yH.css                    0.66 kB │ gzip:   0.31 kB
+dist/assets/useNotesSaveLane-Cl7iLbCT.css                     0.92 kB │ gzip:   0.36 kB
+dist/assets/DiffEditor-B_ckvUFQ.css                           1.05 kB │ gzip:   0.48 kB
+dist/assets/LocalHistoryModal-CvuQRIv2.css                    1.45 kB │ gzip:   0.45 kB
+dist/assets/ChangeStreamTimeline-dkEsnh9-.css                 1.46 kB │ gzip:   0.55 kB
+dist/assets/RemoteExecDialog-CPrv1Dln.css                     1.57 kB │ gzip:   0.59 kB
+dist/assets/monacoModelOpenSet-DcX_-MiH.css                   1.92 kB │ gzip:   0.62 kB
+dist/assets/FilePreviewView-Qnjxwo8e.css                      2.27 kB │ gzip:   0.74 kB
+dist/assets/DiffViewer-B-aamVsj.css                           2.59 kB │ gzip:   0.69 kB
+dist/assets/DiagnoseDialog-iBHh5e7s.css                       2.73 kB │ gzip:   0.77 kB
+dist/assets/EnvProfilePanel-D-dzl7w2.css                      2.83 kB │ gzip:   0.74 kB
+dist/assets/RemoteDiagCompareDialog-C_a1tiup.css              3.03 kB │ gzip:   0.87 kB
+dist/assets/ShareTtlPicker-DQqS9Ok4.css                       3.08 kB │ gzip:   0.72 kB
+dist/assets/RemoteGitCompareDialog-CZMSezfM.css               3.23 kB │ gzip:   0.86 kB
+dist/assets/InstanceNotifyOverview-25YlS4e8.css               3.90 kB │ gzip:   0.96 kB
+dist/assets/vendor-xterm-BrP-ENHg.css                         3.93 kB │ gzip:   1.01 kB
+dist/assets/TodoPanel-DWWCD2Lx.css                            4.34 kB │ gzip:   1.02 kB
+dist/assets/ShareDialogsHost-DUFb1OKd.css                     7.11 kB │ gzip:   1.42 kB
+dist/assets/NotesPanel-CoBUF90J.css                           8.09 kB │ gzip:   1.69 kB
+dist/assets/useAskActions-DOY5OfaA.css                        8.90 kB │ gzip:   1.90 kB
+dist/assets/SyncCenterPanel-mEOIX3nC.css                      9.80 kB │ gzip:   1.84 kB
+dist/assets/SessionTimeline-DHpcx8--.css                     10.71 kB │ gzip:   1.91 kB
+dist/assets/MonacoEditor-Dq1OE7Fi.css                        12.46 kB │ gzip:   2.77 kB
+dist/assets/HomeView-Csx49h20.css                            15.38 kB │ gzip:   3.09 kB
+dist/assets/MonitorView-BYSweopU.css                         27.25 kB │ gzip:   4.14 kB
+dist/assets/CommitPanel-DOFlMNJ-.css                         62.62 kB │ gzip:   4.81 kB
+dist/assets/index-Cv-KEigN.css                               84.01 kB │ gzip:  14.60 kB
+dist/assets/useFetchAll-DphNKiWq.css                        109.56 kB │ gzip:  15.16 kB
+dist/assets/editor-Br_kD0ds.css                             145.98 kB │ gzip:  22.61 kB
+dist/assets/useClipRelay-DeyjV9vf.css                       159.68 kB │ gzip:  16.75 kB
+dist/assets/Layout-BkPFA2P5.css                             250.66 kB │ gzip:  34.38 kB
+dist/assets/router-CMf--hGB.js                                0.06 kB │ gzip:   0.07 kB
+dist/assets/DiffEditor-J-wydK_d.js                            0.06 kB │ gzip:   0.08 kB
+dist/assets/clipboard-CBuwtaJl.js                             0.06 kB │ gzip:   0.08 kB
+dist/assets/terminal-Cv8sdWPO.js                              0.06 kB │ gzip:   0.08 kB
+dist/assets/LocalHistoryModal-BiJyPoLn.js                     0.07 kB │ gzip:   0.08 kB
+dist/assets/typescript-CqGK5RR3.js                            0.07 kB │ gzip:   0.09 kB
+dist/assets/useAgentTerminal-k4vxeCLm.js                      0.08 kB │ gzip:   0.08 kB
+dist/assets/userPrefsLink-fkB8L1ml.js                         0.08 kB │ gzip:   0.09 kB
+dist/assets/terminal-sessions-NW0l9FPn.js                     0.09 kB │ gzip:   0.09 kB
+dist/assets/envprofile-DVp_07TT.js                            0.10 kB │ gzip:   0.12 kB
+dist/assets/directDownload-Bm2iI3s8.js                        0.11 kB │ gzip:   0.11 kB
+dist/assets/rolldown-runtime-DK3Fl9T5.js                      0.15 kB │ gzip:   0.15 kB
+dist/assets/use-merged-state-DwNloOBs.js                      0.16 kB │ gzip:   0.14 kB
+dist/assets/reconnectRefetch-CA2THqCh.js                      0.24 kB │ gzip:   0.18 kB
+dist/assets/composables-pHs0oM1M.js                           0.24 kB │ gzip:   0.20 kB
+dist/assets/_common-BWSN0c8x.js                               0.25 kB │ gzip:   0.14 kB
+dist/assets/bytes-BHY0K7fy.js                                 0.26 kB │ gzip:   0.22 kB
+dist/assets/relative-time-ByDiLMYv.js                         0.27 kB │ gzip:   0.19 kB
+dist/assets/filePreviewURL-D7ISMI_M.js                        0.37 kB │ gzip:   0.18 kB
+dist/assets/diagFormat-CZnymywF.js                            0.39 kB │ gzip:   0.23 kB
+dist/assets/instanceFetch-CTnhTm8p.js                         0.40 kB │ gzip:   0.30 kB
+dist/assets/CheckmarkOutline-LliltJFR.js                      0.43 kB │ gzip:   0.31 kB
+dist/assets/ArrowUndoOutline-BpOiAOrK.js                      0.46 kB │ gzip:   0.35 kB
+dist/assets/PlayOutline-ezr3LyJ0.js                           0.49 kB │ gzip:   0.37 kB
+dist/assets/use-message-tlkB0dPA.js                           0.50 kB │ gzip:   0.33 kB
+dist/assets/markedHeadingIds-B3j39ZQ9.js                      0.52 kB │ gzip:   0.35 kB
+dist/assets/remoteErrors-C1nwqRJl.js                          0.53 kB │ gzip:   0.29 kB
+dist/assets/AddOutline-OjMAheBb.js                            0.55 kB │ gzip:   0.32 kB
+dist/assets/CloseOutline-BQEnm_lm.js                          0.56 kB │ gzip:   0.32 kB
+dist/assets/PulseOutline-BtRkTGgK.js                          0.59 kB │ gzip:   0.35 kB
+dist/assets/RefreshOutline-IDo7XYoI.js                        0.60 kB │ gzip:   0.36 kB
+dist/assets/SearchOutline-BXzP9yr-.js                         0.60 kB │ gzip:   0.36 kB
+dist/assets/LockClosedOutline-CadH5IpI.js                     0.62 kB │ gzip:   0.36 kB
+dist/assets/CopyOutline-DLvIolYa.js                           0.66 kB │ gzip:   0.39 kB
+dist/assets/mdLightbox-DuxsH8DG.js                            0.66 kB │ gzip:   0.43 kB
+dist/assets/javascript-DJoCEFmO.js                            0.67 kB │ gzip:   0.40 kB
+dist/assets/azcli-Bc_sGQ0U.js                                 0.70 kB │ gzip:   0.28 kB
+dist/assets/TerminalOutline-BwMzDaT-.js                       0.72 kB │ gzip:   0.36 kB
+dist/assets/CheckmarkDoneOutline-Dko96lJJ.js                  0.72 kB │ gzip:   0.34 kB
+dist/assets/EyeOutline-vSVoO62I.js                            0.72 kB │ gzip:   0.46 kB
+dist/assets/agentchain-nWqADsw-.js                            0.74 kB │ gzip:   0.45 kB
+dist/assets/CloseCircleOutline-B0hZ-0iV.js                    0.75 kB │ gzip:   0.39 kB
+dist/assets/light-BGMkRZHZ.js                                 0.79 kB │ gzip:   0.41 kB
+dist/assets/DownloadOutline-CkiV5og3.js                       0.79 kB │ gzip:   0.37 kB
+dist/assets/WarningOutline-Dxf5_o7r.js                        0.84 kB │ gzip:   0.45 kB
+dist/assets/useNarrowLayout-C4jlAwbf.js                       0.87 kB │ gzip:   0.40 kB
+dist/assets/CloudUploadOutline-Dvh9IWLO.js                    0.87 kB │ gzip:   0.45 kB
+dist/assets/CreateOutline-CZGsYLZT.js                         0.88 kB │ gzip:   0.50 kB
+dist/assets/Tooltip-D9zL3bS0.js                               0.88 kB │ gzip:   0.46 kB
+dist/assets/ui-density-De6K6bNQ.js                            0.89 kB │ gzip:   0.49 kB
+dist/assets/ArchiveOutline-C1Zd3XDf.js                        0.92 kB │ gzip:   0.41 kB
+dist/assets/ini-sBoK_t0W.js                                   0.96 kB │ gzip:   0.49 kB
+dist/assets/GitBranchOutline-CQcBpOZP.js                      0.98 kB │ gzip:   0.38 kB
+dist/assets/StatsChartOutline-Dw1AWFQC.js                     0.99 kB │ gzip:   0.37 kB
+dist/assets/light-B4H8wgjD.js                                 1.01 kB │ gzip:   0.47 kB
+dist/assets/runbookDraft-JapVMBEb.js                          1.01 kB │ gzip:   0.56 kB
+dist/assets/SessionReplayModal-2dYK96eM.js                    1.02 kB │ gzip:   0.60 kB
+dist/assets/light-CHmpeSSQ.js                                 1.06 kB │ gzip:   0.50 kB
+dist/assets/useGitPanelAutoRefresh-CPOPtij9.js                1.06 kB │ gzip:   0.63 kB
+dist/assets/GitCompareOutline-DYBUBeZ-.js                     1.14 kB │ gzip:   0.42 kB
+dist/assets/remoteHost-Bvro5gJH.js                            1.17 kB │ gzip:   0.59 kB
+dist/assets/TrashOutline-BXUuEoeP.js                          1.18 kB │ gzip:   0.45 kB
+dist/assets/preload-helper-zJ_50EbN.js                        1.19 kB │ gzip:   0.68 kB
+dist/assets/workers-BbBHnnRi.js                               1.22 kB │ gzip:   0.57 kB
+dist/assets/csp-bTuwJoIa.js                                   1.27 kB │ gzip:   0.48 kB
+dist/assets/clipboard-CPZqZaSi.js                             1.38 kB │ gzip:   0.72 kB
+dist/assets/useChangeStream-BZ1ayzWn.js                       1.46 kB │ gzip:   0.80 kB
+dist/assets/TrashBinOutline-CIwLyAgN.js                       1.49 kB │ gzip:   0.56 kB
+dist/assets/opsEvents-CPK-1gCl.js                             1.50 kB │ gzip:   0.63 kB
+dist/assets/pla-CopQ2nXW.js                                   1.54 kB │ gzip:   0.60 kB
+dist/assets/EyeOffOutline-r6Ubpoyg.js                         1.55 kB │ gzip:   0.80 kB
+dist/assets/scheme-BeGwcela.js                                1.62 kB │ gzip:   0.77 kB
+dist/assets/flow9-C5_-GSwl.js                                 1.66 kB │ gzip:   0.80 kB
+dist/assets/sb-CcwsVR0C.js                                    1.68 kB │ gzip:   0.78 kB
+dist/assets/bat-i0X4ZdIN.js                                   1.69 kB │ gzip:   0.82 kB
+dist/assets/dockerfile-DZFCIeNp.js                            1.72 kB │ gzip:   0.63 kB
+dist/assets/ChangeStreamPanel-CYItgru9.js                     1.73 kB │ gzip:   0.86 kB
+dist/assets/useOpsChannel-CjGbP_8h.js                         1.81 kB │ gzip:   0.93 kB
+dist/assets/pascaligo-D-ptJ9y-.js                             1.85 kB │ gzip:   0.86 kB
+dist/assets/xml-MNVocVl7.js                                   1.92 kB │ gzip:   0.73 kB
+dist/assets/gitOps-HE8CftQa.js                                1.92 kB │ gzip:   1.05 kB
+dist/assets/cameligo-DMUM7wLl.js                              1.97 kB │ gzip:   0.91 kB
+dist/assets/lua-CsQS60Ue.js                                   1.98 kB │ gzip:   0.88 kB
+dist/assets/_plugin-vue_export-helper-DTifzNGO.js             2.06 kB │ gzip:   1.08 kB
+dist/assets/light-C89OD2gK.js                                 2.08 kB │ gzip:   0.72 kB
+dist/assets/objective-c-FvmIjYaQ.js                           2.10 kB │ gzip:   1.01 kB
+dist/assets/useSnippetShare-QaPiFMtm.js                       2.10 kB │ gzip:   0.96 kB
+dist/assets/graphql-fmXr3nnJ.js                               2.11 kB │ gzip:   0.99 kB
+dist/assets/sparql-D_Lu-MrJ.js                                2.21 kB │ gzip:   1.10 kB
+dist/assets/shareInvite-e9xVjb6J.js                           2.26 kB │ gzip:   1.03 kB
+dist/assets/lexon-CfSJPG6W.js                                 2.28 kB │ gzip:   0.88 kB
+dist/assets/git-De8L2HM-.js                                   2.30 kB │ gzip:   1.06 kB
+dist/assets/mips-CIPQ_RoX.js                                  2.32 kB │ gzip:   1.02 kB
+dist/assets/go-C-y9NEjX.js                                    2.35 kB │ gzip:   1.11 kB
+dist/assets/bicep-B5-_aFwp.js                                 2.36 kB │ gzip:   0.91 kB
+dist/assets/promptFit-D-kAorqs.js                             2.43 kB │ gzip:   1.31 kB
+dist/assets/sophia-CRfGWb83.js                                2.48 kB │ gzip:   1.15 kB
+dist/assets/m3-D-oSqn_W.js                                    2.52 kB │ gzip:   1.29 kB
+dist/assets/typespec-B8J7ngcE.js                              2.62 kB │ gzip:   1.01 kB
+dist/assets/pascal-DrH0SRf2.js                                2.63 kB │ gzip:   1.35 kB
+dist/assets/fsharp-C8Ef5oNN.js                                2.65 kB │ gzip:   1.27 kB
+dist/assets/ChangeStreamTimeline-BXjBLSbi.js                  2.68 kB │ gzip:   1.29 kB
+dist/assets/qsharp-DkqhCAOL.js                                2.72 kB │ gzip:   1.37 kB
+dist/assets/shell-CC2rA5mh.js                                 2.81 kB │ gzip:   1.16 kB
+dist/assets/r-BwWrilGY.js                                     2.83 kB │ gzip:   1.25 kB
+dist/assets/RemoteExecDialog-bBj9VjCq.js                      2.85 kB │ gzip:   1.35 kB
+dist/assets/TimeOutline-DMrxhEvA.js                           2.89 kB │ gzip:   0.70 kB
+dist/assets/java-BEtHBSE6.js                                  2.90 kB │ gzip:   1.34 kB
+dist/assets/useEditorTreeLocate-CMfHRjXV.js                   2.94 kB │ gzip:   1.42 kB
+dist/assets/cssMode-CSMgRJlh.js                               2.95 kB │ gzip:   1.13 kB
+dist/assets/sessionContext-DypDsC6T.js                        3.01 kB │ gzip:   1.21 kB
+dist/assets/redis-ClamHrr6.js                                 3.03 kB │ gzip:   1.41 kB
+dist/assets/kotlin-BOotOW0E.js                                3.04 kB │ gzip:   1.41 kB
+dist/assets/cypher-CVaqCwHa.js                                3.04 kB │ gzip:   1.40 kB
+dist/assets/powershell-DmHpPYUd.js                            3.05 kB │ gzip:   1.33 kB
+dist/assets/tcl-DISqw1ZD.js                                   3.27 kB │ gzip:   1.32 kB
+dist/assets/liquid-DmohSjj7.js                                3.34 kB │ gzip:   1.42 kB
+dist/assets/coffee-Ba7i2nA0.js                                3.36 kB │ gzip:   1.24 kB
+dist/assets/htmlMode-BZx5E683.js                              3.41 kB │ gzip:   1.24 kB
+dist/assets/Spin-BUKHbS3O.js                                  3.43 kB │ gzip:   1.47 kB
+dist/assets/hcl-CpzslTdj.js                                   3.44 kB │ gzip:   1.45 kB
+dist/assets/python-BEwa_eub.js                                3.45 kB │ gzip:   1.42 kB
+dist/assets/apex-BWPQTe0t.js                                  3.46 kB │ gzip:   1.70 kB
+dist/assets/useAgentMarks-DpTOZqHa.js                         3.51 kB │ gzip:   1.61 kB
+dist/assets/yaml-CxC94CxF.js                                  3.54 kB │ gzip:   1.29 kB
+dist/assets/useTermShareDialog-Dz7Is06m.js                    3.59 kB │ gzip:   1.62 kB
+dist/assets/markdown-Cimd5fb3.js                              3.63 kB │ gzip:   1.34 kB
+dist/assets/useDiffCommentAgentFix-Cv_3bXE_.js                3.65 kB │ gzip:   1.70 kB
+dist/assets/rust-DdL9SqIa.js                                  3.66 kB │ gzip:   1.80 kB
+dist/assets/restructuredtext-BYgofb2h.js                      3.74 kB │ gzip:   1.32 kB
+dist/assets/less-B9JPFI3C.js                                  3.74 kB │ gzip:   1.36 kB
+dist/assets/Empty-D7ANs9v2.js                                 3.81 kB │ gzip:   1.71 kB
+dist/assets/dart-onAF5SnQ.js                                  3.93 kB │ gzip:   1.60 kB
+dist/assets/LocalHistoryModal-B0gJxPP7.js                     3.98 kB │ gzip:   1.74 kB
+dist/assets/light-BpFMjQX_.js                                 4.00 kB │ gzip:   1.19 kB
+dist/assets/DiagnoseDialog-BYopAZi0.js                        4.11 kB │ gzip:   1.85 kB
+dist/assets/csharp-BKxtCVv1.js                                4.11 kB │ gzip:   1.66 kB
+dist/assets/changeDiffBaseline-CknxFyOc.js                    4.25 kB │ gzip:   1.83 kB
+dist/assets/msdax-DauUninz.js                                 4.27 kB │ gzip:   1.87 kB
+dist/assets/mdx-mWrhO7gw.js                                   4.32 kB │ gzip:   1.21 kB
+dist/assets/css-DIMkf-bt.js                                   4.36 kB │ gzip:   1.33 kB
+dist/assets/FilePreviewView-D-AhwE_N.js                       4.46 kB │ gzip:   1.71 kB
+dist/assets/pug-Z5eAx3Zn.js                                   4.46 kB │ gzip:   1.60 kB
+dist/assets/swift-Bxkupp3x.js                                 4.48 kB │ gzip:   1.99 kB
+dist/assets/html-Bb38Tzvt.js                                  4.51 kB │ gzip:   1.15 kB
+dist/assets/ecl-D05T4iGw.js                                   4.62 kB │ gzip:   2.19 kB
+dist/assets/promptBuilder-Dm_ur9MC.js                         4.63 kB │ gzip:   2.11 kB
+dist/assets/typescript-BjlbAf1w.js                            4.65 kB │ gzip:   1.92 kB
+dist/assets/cpp-C7h46wYY.js                                   4.74 kB │ gzip:   2.02 kB
+dist/assets/monaco.contribution-B6dBKgYk.js                   4.74 kB │ gzip:   1.61 kB
+dist/assets/project-BT8xtYJ0.js                               4.88 kB │ gzip:   1.66 kB
+dist/assets/useAgentTerminal-C4m2UH_2.js                      5.06 kB │ gzip:   2.10 kB
+dist/assets/ShareTtlPicker-DDdidFaZ.js                        5.29 kB │ gzip:   2.13 kB
+dist/assets/vb-DV3o63ZY.js                                    5.30 kB │ gzip:   2.01 kB
+dist/assets/EnvProfilePanel-B5xlhfPH.js                       5.56 kB │ gzip:   1.94 kB
+dist/assets/usePanelLayout-CazvIgVN.js                        5.61 kB │ gzip:   1.94 kB
+dist/assets/twig-De2hgUGE.js                                  5.78 kB │ gzip:   1.48 kB
+dist/assets/scss-gp-XZpBa.js                                  6.26 kB │ gzip:   1.70 kB
+dist/assets/handlebars-BgKUt2gx.js                            6.28 kB │ gzip:   1.37 kB
+dist/assets/julia-Bri6UV-V.js                                 6.50 kB │ gzip:   2.64 kB
+dist/assets/useEditorAskAgent-xeFd2s9Y.js                     6.59 kB │ gzip:   2.47 kB
+dist/assets/router-OwzbWkT8.js                                6.65 kB │ gzip:   2.82 kB
+dist/assets/InstanceNotifyOverview-qSmtm_J4.js                6.69 kB │ gzip:   2.58 kB
+dist/assets/systemverilog-Bz4Y3fRF.js                         6.85 kB │ gzip:   2.72 kB
+dist/assets/st-DbInun42.js                                    6.94 kB │ gzip:   2.24 kB
+dist/assets/useShareDialog-BPj_PHz4.js                        7.03 kB │ gzip:   2.78 kB
+dist/assets/scala-DHpiXF5c.js                                 7.11 kB │ gzip:   2.07 kB
+dist/assets/RemoteGitCompareDialog-CyZ46EBK.js                7.11 kB │ gzip:   2.49 kB
+dist/assets/keymap-CWkrOelh.js                                7.14 kB │ gzip:   2.30 kB
+dist/assets/wgsl-DpFanUEy.js                                  7.18 kB │ gzip:   2.73 kB
+dist/assets/create-DSMw9icQ.js                                7.18 kB │ gzip:   2.55 kB
+dist/assets/perl-oz_6vUea.js                                  7.35 kB │ gzip:   3.10 kB
+dist/assets/postiats-43DmfD33.js                              7.36 kB │ gzip:   2.39 kB
+dist/assets/useNotesSaveLane-B-pZX4Bc.js                      7.68 kB │ gzip:   3.07 kB
+dist/assets/php-nr791fC2.js                                   7.74 kB │ gzip:   2.03 kB
+dist/assets/RemoteDiagCompareDialog-DmbvW2z_.js               7.87 kB │ gzip:   3.09 kB
+dist/assets/razor-Qfw3vwxP.js                                 8.11 kB │ gzip:   2.05 kB
+dist/assets/clojure-Cm7r79vr.js                               8.21 kB │ gzip:   3.49 kB
+dist/assets/ruby-DezsRK8O.js                                  8.21 kB │ gzip:   2.55 kB
+dist/assets/sql-NEE52Syq.js                                   8.84 kB │ gzip:   3.73 kB
+dist/assets/protobuf-C531GsRP.js                              8.89 kB │ gzip:   2.04 kB
+dist/assets/mysql-SOo6toE5.js                                 9.65 kB │ gzip:   3.98 kB
+dist/assets/stallTriage-B-8n1HiC.js                           9.71 kB │ gzip:   4.01 kB
+dist/assets/OpenOutline-C0SNhY62.js                           9.72 kB │ gzip:   3.26 kB
+dist/assets/Tag-Bbs4CVcX.js                                   9.72 kB │ gzip:   2.98 kB
+dist/assets/elixir-6RTg0lbw.js                               10.11 kB │ gzip:   2.50 kB
+dist/assets/Checkbox-CyjqVWQ2.js                             10.23 kB │ gzip:   3.50 kB
+dist/assets/redshift-DT7zqm-g.js                             10.33 kB │ gzip:   4.24 kB
+dist/assets/TodoPanel-DQq8CKL9.js                            10.53 kB │ gzip:   3.92 kB
+dist/assets/abap-08VXUWAP.js                                 11.69 kB │ gzip:   5.15 kB
+dist/assets/pgsql-DTj74zXo.js                                11.91 kB │ gzip:   4.42 kB
+dist/assets/jsonMode-D3DXce18.js                             12.20 kB │ gzip:   4.46 kB
+dist/assets/useAgentFix-BYj5hrHg.js                          12.65 kB │ gzip:   4.50 kB
+dist/assets/utils-D2nAD--H.js                                14.76 kB │ gzip:   5.05 kB
+dist/assets/powerquery-D3hlyOfw.js                           15.34 kB │ gzip:   4.73 kB
+dist/assets/freemarker2-CaamfZMN.js                          15.54 kB │ gzip:   3.98 kB
+dist/assets/solidity-BEEn4gHE.js                             15.99 kB │ gzip:   4.39 kB
+dist/assets/useDialog-gSO_SlgR.js                            16.13 kB │ gzip:   4.75 kB
+dist/assets/context-CJYX3ys0.js                              17.56 kB │ gzip:   5.81 kB
+dist/assets/DiffViewer-BVdheOnS.js                           17.62 kB │ gzip:   5.78 kB
+dist/assets/tsMode-Cyk1AzWA.js                               21.87 kB │ gzip:   6.16 kB
+dist/assets/ShareDialogsHost-BX5T3C0s.js                     22.04 kB │ gzip:   6.09 kB
+dist/assets/dist-BRlRuYoh.js                                 22.48 kB │ gzip:   7.56 kB
+dist/assets/terminal-sessions-DB7AjmlP.js                    23.32 kB │ gzip:   7.92 kB
+dist/assets/uiState-Bh67sv6e.js                              24.52 kB │ gzip:   8.04 kB
+dist/assets/monacoModelOpenSet-DphAcuas.js                   24.52 kB │ gzip:   8.98 kB
+dist/assets/Popover-OXLAcMO0.js                              24.96 kB │ gzip:   8.72 kB
+dist/assets/lspLanguageFeatures-DDHhnEgv.js                  28.25 kB │ gzip:   7.18 kB
+dist/assets/Select-D6E2Wwbl.js                               31.34 kB │ gzip:   8.88 kB
+dist/assets/SyncCenterPanel-BYeDbWd7.js                      32.31 kB │ gzip:  10.07 kB
+dist/assets/HomeView-OHGht1rT.js                             35.98 kB │ gzip:  10.71 kB
+dist/assets/Modal-DtT432P5.js                                38.11 kB │ gzip:  11.26 kB
+dist/assets/NotesPanel-CRP4Kk41.js                           39.01 kB │ gzip:  12.86 kB
+dist/assets/SessionTimeline-nToGfXoP.js                      39.73 kB │ gzip:  13.43 kB
+dist/assets/useInlineEditGuide-DenoP9LC.js                   39.78 kB │ gzip:  12.45 kB
+dist/assets/Input-CWylyreg.js                                41.61 kB │ gzip:  12.86 kB
+dist/assets/async-component-CUH3CQGy.js                      42.47 kB │ gzip:  15.55 kB
+dist/assets/useAskActions-BdZiz17p.js                        47.94 kB │ gzip:  15.44 kB
+dist/assets/MonitorView-NFbv7Mv7.js                          48.80 kB │ gzip:  14.97 kB
+dist/assets/i18n-jvH4AHZ3.js                                 54.18 kB │ gzip:  17.59 kB
+dist/assets/CommitPanel-dfJJ1kXf.js                          61.45 kB │ gzip:  18.53 kB
+dist/assets/client-BDmbAj0K.js                               63.64 kB │ gzip:  20.06 kB
+dist/assets/MonacoEditor-DZIUXUhh.js                         76.76 kB │ gzip:  26.04 kB
+dist/assets/nls.messages.zh-cn-6DjRte7D.js                   93.32 kB │ gzip:  24.92 kB
+dist/assets/nls.messages.zh-tw-DxJmWQsK.js                   96.01 kB │ gzip:  25.42 kB
+dist/assets/DiffEditor-xjOxJ8vO.js                          108.04 kB │ gzip:  26.91 kB
+dist/assets/vendor-utils-Cy_VTuZv.js                        119.66 kB │ gzip:  41.87 kB
+dist/assets/index-hwAYGvY9.js                               141.07 kB │ gzip:  44.98 kB
+dist/assets/theme-BCVSJFmw.js                               142.61 kB │ gzip:  33.26 kB
+dist/assets/QrCode-BHNOb5Yg.js                              164.22 kB │ gzip:  40.17 kB
+dist/assets/vendor-vue-B12cVtaH.js                          240.98 kB │ gzip:  85.87 kB
+dist/assets/zh-CN-BO2T3g73.js                               335.98 kB │ gzip: 128.43 kB
+dist/assets/en-US-CkHZQWx9.js                               354.69 kB │ gzip: 121.53 kB
+dist/assets/useFetchAll-CGzEb3YH.js                         419.21 kB │ gzip: 119.25 kB
+dist/assets/vendor-xterm-CdG9jyOP.js                        607.92 kB │ gzip: 164.88 kB
+dist/assets/useClipRelay-CpnJB8IR.js                        623.47 kB │ gzip: 164.27 kB
+dist/assets/Layout-Cr9ycgCI.js                              730.93 kB │ gzip: 201.43 kB
+dist/assets/editor.api2-DPych7th.js                       3,626.89 kB │ gzip: 926.79 kB
+
+[33m[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.[39m
+[33m[33m[PLUGIN_TIMINGS] [0mYour build spent significant time in plugins. Here is a breakdown:
+  - vite:vue (37%)
+  - vite:css (31%)
+  - vite:css-post (16%)
+See https://rolldown.rs/options/checks#plugintimings for more details.
+[39m
+[32m✓ built in 11.16s[39m
+==> Building all platforms...
+    Building windows/amd64...
+go: downloading github.com/aymanbagabas/go-pty v0.2.3
+    Signed: codecombo-windows-amd64.exe (+.sha256 +.sig)
+    Building windows/arm64...
+    Signed: codecombo-windows-arm64.exe (+.sha256 +.sig)
+    Building linux/amd64...
+    Signed: codecombo-linux-amd64 (+.sha256 +.sig)
+    Building linux/arm64...
+    Signed: codecombo-linux-arm64 (+.sha256 +.sig)
+    Building darwin/amd64...
+    Signed: codecombo-darwin-amd64 (+.sha256 +.sig)
+    Building darwin/arm64...
+    Signed: codecombo-darwin-arm64 (+.sha256 +.sig)
+==> Output:
+total 317M
+-rwxr-xr-x 1 runner runner 55M Dec  8 00:29 codecombo-darwin-amd64
+-rw-r--r-- 1 runner runner  65 Dec  8 00:29 codecombo-darwin-amd64.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:29 codecombo-darwin-amd64.sig
+-rwxr-xr-x 1 runner runner 53M Dec  8 00:30 codecombo-darwin-arm64
+-rw-r--r-- 1 runner runner  65 Dec  8 00:30 codecombo-darwin-arm64.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:30 codecombo-darwin-arm64.sig
+-rwxr-xr-x 1 runner runner 54M Dec  8 00:28 codecombo-linux-amd64
+-rw-r--r-- 1 runner runner  65 Dec  8 00:28 codecombo-linux-amd64.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:28 codecombo-linux-amd64.sig
+-rwxr-xr-x 1 runner runner 52M Dec  8 00:29 codecombo-linux-arm64
+-rw-r--r-- 1 runner runner  65 Dec  8 00:29 codecombo-linux-arm64.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:29 codecombo-linux-arm64.sig
+-rwxr-xr-x 1 runner runner 54M Dec  8 00:27 codecombo-windows-amd64.exe
+-rw-r--r-- 1 runner runner  65 Dec  8 00:27 codecombo-windows-amd64.exe.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:27 codecombo-windows-amd64.exe.sig
+-rwxr-xr-x 1 runner runner 52M Dec  8 00:27 codecombo-windows-arm64.exe
+-rw-r--r-- 1 runner runner  65 Dec  8 00:27 codecombo-windows-arm64.exe.sha256
+-rw-r--r-- 1 runner runner  89 Dec  8 00:27 codecombo-windows-arm64.exe.sig
+==> Done!
