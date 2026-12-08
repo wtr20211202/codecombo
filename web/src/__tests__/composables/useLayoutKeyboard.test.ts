@@ -170,3 +170,31 @@ describe('useLayoutKeyboard 数字捕获链——Ctrl/Cmd+Alt+数字 工作区�
     expect(e5.defaultPrevented).toBe(false)
   })
 })
+
+// Ctrl+` 遮挡让位（P-20261127-4 评审 A3）：弹窗/浮出层在场（Esc 链 hasBlockingOverlay
+// 同款 DOM 存在性判定）时该键位不动作——防把焦点拽进遮挡层后面的面板。三态判定
+// 本体在 useLayoutShell.toggleTerminalPanel（e2e 面保险），此处钉键盘链的让位契约
+describe('useLayoutKeyboard Ctrl+` 遮挡让位（P-20261127-4）', () => {
+  it('naive 弹窗在场时 toggleTerminal 不动作且不消费（放行遮挡层自理）', () => {
+    const toggleTerminalPanel = vi.fn()
+    mountKeyboard({ ...useLayoutKeyboardDepsStub(), toggleTerminalPanel })
+    const modal = document.createElement('div')
+    modal.classList.add('n-modal')
+    document.body.appendChild(modal)
+    try {
+      const e = pressDigit('`', { ctrl: true })
+      expect(toggleTerminalPanel).not.toHaveBeenCalled()
+      expect(e.defaultPrevented).toBe(false)
+    } finally {
+      modal.remove()
+    }
+  })
+
+  it('无遮挡时 Ctrl+` 照常上抛并消费（三态判定收口在 shell）', () => {
+    const toggleTerminalPanel = vi.fn()
+    mountKeyboard({ ...useLayoutKeyboardDepsStub(), toggleTerminalPanel })
+    const e = pressDigit('`', { ctrl: true })
+    expect(toggleTerminalPanel).toHaveBeenCalledTimes(1)
+    expect(e.defaultPrevented).toBe(true)
+  })
+})

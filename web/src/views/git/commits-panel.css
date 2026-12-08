@@ -1,6 +1,10 @@
 .commits-panel { height: 100%; display: flex; flex-direction: column; }
 .commits-toolbar { padding: 6px var(--space-2); border-bottom: 1px solid var(--border-default); display: flex; gap: 6px; flex-shrink: 0; align-items: center; flex-wrap: wrap; }
 .cp-toolbar-divider { width: 1px; align-self: stretch; background: var(--border-default); margin: 0 2px; }
+/* 搜索档位注记（P-20261130-1-S2）：搜索框 suffix 轻注记当前结果来源档位（分支 X/所有分支） */
+.search-scope-note { font-size: max(var(--fs-meta-min, 11.5px), 0.8em); color: var(--text-muted); white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+/* 「所有分支」checkbox：不参与 flex 收缩，窄屏随 toolbar flex-wrap 换行（:2） */
+.search-all-branches { flex-shrink: 0; white-space: nowrap; }
 .commits-body { flex: 1; display: flex; min-height: 0; }
 .commits-left { flex: 1; min-width: 0; overflow-y: auto; border-right: 1px solid var(--border-default); }
 .commits-right { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; overflow: hidden; }

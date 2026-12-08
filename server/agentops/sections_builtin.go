@@ -458,7 +458,33 @@ commit/push/pull/reset/rollback/merge/rebase/stash/tag/worktree 等）与该项�
                                             出站档位（tier: explicit/env/sysdetect/direct，
                                             按更新目标 github.com 裁决）+ 生效代理地址
                                             （userinfo 已脱敏）+ 最近一次探测结果——agent
-                                            可代诊断「更新走哪条路、为什么走不通」`,
+                                            可代诊断「更新走哪条路、为什么走不通」
+- agentDiagAutoSnapshotMin 诊断自动快照周期分钟数（P-20261127-6）：
+                                            PUT /api/settings {"agentDiagAutoSnapshotMin":360}
+                                            内存态证据周期落盘
+                                            $DATA_DIR/diagnostics/auto/（环形 3 份
+                                            +10MB）；未配置=默认 360（6h），0=显式关，
+                                            1~43200 有效，改值下一轮生效无需重启。
+                                            判读崩溃/OOM/间歇故障时**先直取快照对比**
+                                            （崩溃后内存环清零，最近一份快照常常是
+                                            「为什么挂」的唯一幸存证据，别等手动导出）：
+  GET /api/system/diagnostics/auto-snapshots       清单 {data:{enabled,intervalMin,count,
+                                                   totalBytes,corrupt,items:[{file,
+                                                   generatedAt,trigger,bytes,stall}],
+                                                   latest,latestReason}}——trigger=
+                                                   stall-recovery 条目带 stall 停顿记录
+                                                   （时长/suspect=恢复补采的事件粒度）
+  GET /api/system/diagnostics/auto-snapshots/latest 下载最新一份 JSON（404 JSON
+                                                   err=absent+reason = 盘上无快照或
+                                                   最新文件损坏，不是 500）。快照
+                                                   evidence 段与诊断包内 state/* 同名
+                                                   同形（goruntime/routes/requests/
+                                                   hostHistory/stalls/goroutineDumps
+                                                   + 浅文本档案 heap/goroutine），
+                                                   采集时刻已过脱敏；导出诊断包默认
+                                                   附带最近一份（包内
+                                                   auto/latest-snapshot.json，
+                                                   导出参数 autoSnapshot=0 可关）`,
 		},
 		Section{
 			ID: "system", Title: "系统网络与外部入口", Order: 21,
@@ -1054,7 +1080,7 @@ preview.port {"port":<远端端口>,"label":"...","hostId":"<主机ID>"}——�
 - GET  /api/projects/:id/blame?file=        文件 blame
 - GET  /api/projects/:id/log                提交历史；支持过滤与分页参数
       ?author=（作者）&since=&until=（YYYY-MM-DD 时间范围）&limit=&skip=&branch=
-- GET  /api/projects/:id/log/search?query=  按提交消息全分支搜索
+- GET  /api/projects/:id/log/search?query=  按提交消息搜索（内容+hash 片段）；可选 &branch= 按分支收窄，缺省全分支
 - GET  /api/projects/:id/log/file?file=     单文件提交历史
 - GET  /api/projects/:id/log/directory?path= 目录提交历史
 - GET  /api/projects/:id/commit/:commit/files  某提交的变更文件列表（path/status）

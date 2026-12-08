@@ -173,6 +173,11 @@ var manualWhitelist = map[string]string{
 	// 入 zip；agent 取同一证据面直接读 zip 内 browser.json（比手搓 POST 报文
 	// 更可信——端点对未知字段 fail-closed），不建议直调
 	"/api/system/diagnostics/client-report": "浏览器侧诊断报告上传（设置·服务日志 UI 内部写面；证据消费走导出包内 state/browser.json）",
+	// P-20261207-3 终端事件取证上传：client-report 同族 UI 内部附带写面（「导出
+	// 诊断包」同批双 POST 的终端事件腿）——pane 级终端事件环裁剪版（最新 50 条）
+	// 进同一 5 分钟会话窗，供导出以 state/terminal-events.json 入 zip；agent 取
+	// 证据面同样走导出包直读（窗口内直连形态），不建议直调
+	"/api/system/diagnostics/terminal-events": "终端事件取证上传（设置·服务日志 UI 内部写面；证据消费走导出包内 state/terminal-events.json）",
 	"/api/remotehosts/export":               "主机配置导出（设置 UI 迁移面，口令在请求体）",
 	"/api/remotehosts/import":               "主机配置导入（同上）",
 	"/api/remotehosts/:id/duplicate":        "主机复制（列表右键 UI）",

@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -111,9 +110,23 @@ type Options struct {
 	// 截断 + 逐值脱敏，本包只按字节装箱），Report 空为 absent 条目（Reason 注明
 	// cookie 过期/缺失或 /proxy 远程形态 fail-closed）。CLI 形态恒 nil。
 	ClientReport *ClientReportSection
+	// TerminalEvents 终端事件取证关联（P-20261207-3，state/terminal-events.json）。
+	// 注入形态与三态语义与 ClientReport 完全同族（nil=参数不在场不产生条目；
+	// Report 空=absent+reason；非空=derived 条目），CLI 形态恒 nil。复用
+	// ClientReportSection 载体（api 层预渲染字节 + reason），不另立类型——
+	// 同一注入形态两份载荷，装配/编排零特判
+	TerminalEvents *ClientReportSection
+	// AutoSnapshot 附带最近一份自动快照（P-20261127-6，derived 条目
+	// auto/latest-snapshot.json）。true=附带（盘上无快照/坏文件/超附带上限
+	// 时如实 absent+reason）；false=不产生 manifest 条目（clientReport 同款
+	// 「参数不在场不产生条目」语义——api 侧 autoSnapshot=0 显式关，CLI 默认
+	// 附带：盘上快照是落盘证据，离线采集同样有价值）。快照内容在采集时刻
+	// 已过 Redactor（捕获点脱敏），导出 mask 开关不改变该文件
+	AutoSnapshot bool
 }
 
-// ClientReportSection 浏览器侧报告的注入面（Options.ClientReport 的载荷）。
+// ClientReportSection 浏览器侧报告的注入面（Options.ClientReport 的载荷，
+// P-20261207-3 起也承载 Options.TerminalEvents——同一注入形态的两份载荷）。
 // 内容已在 api 层收口（客户端捕获点脱敏 → 服务端 typed 白名单重 marshal →
 // 导出时逐值过 Redactor），collector 不再二次处理——与 share-health/self-probe
 // 同族的「注入面 any/预渲染」口径，这里用字节而非 any：脱敏时序（先截断后
@@ -223,367 +236,21 @@ type Bundle struct {
 
 // Plan 执行采集（探针 + 分析 + 派生文件生成），不写任何字节到输出流。
 // ctx 只用于平台探针命令（整包 20s）；文件 IO 用 Options.Deadline 兜底。
+//
+// P-20261127-2 编排解体：Plan() 收敛为三段——①env 装配 → ②注册表按 phase
+// 遍历（探针清单与执行序见 orchestrate.go collectionSteps，快照测试钉序）→
+// ③装配 + manifest 不动点（assemble.go，装配表现序原文不动）。
 func Plan(ctx context.Context, opts Options) (*Bundle, error) {
 	if err := normalizeOptions(&opts); err != nil {
 		return nil, err
 	}
-	red := NewRedactor(opts.DataDir, opts.Mask)
-	logDir := filepath.Join(opts.DataDir, "logs")
 	budget := time.Until(opts.Deadline)
 	if budget < 0 {
 		budget = 0
 	}
-	report := NewCollectionReport(opts.Now, budget, opts.Deep)
-
-	// CPU 档案先行开表（S3/B1）：采样窗与 ①-⑦ 的采集工作并发运行——采到的
-	// 窗口含导出自身 CPU（README 注明口径）；stop 在 ⑦ 之后补足剩余时长并记账
-	// （启动失败也经 stop 的 skipped 浮出——report 只在包内出现，先行的「开表」
-	// 条目对挂死的导出毫无可见性，不重复记）。
-	// diagDeepBudget 不因 cpu=1 延长（30s ≥ 5s 采样 + 其余探针的 ~25s）。
-	cpuProf := startCPUProfile(opts)
-
-	// ① 原文装箱计划：stat 在挂死挂载上不可取消，只能放进带截止时间的
-	// goroutine（S3⑦）；超时后仍产出包（raw 列表为空 + 如实 note）
-	rawStart := time.Now()
-	type rawPlanOut struct {
-		raw   []rawFilePlan
-		notes []string
-	}
-	planOut, planTimedOut := runDeadline(opts.Deadline, func() rawPlanOut {
-		r, n := planRawFiles(opts, red, logDir)
-		return rawPlanOut{raw: r, notes: n}
-	})
-	raw, notes := planOut.raw, planOut.notes
-	planStatus := ProbeOK
-	planNote := ""
-	if planTimedOut {
-		planStatus = ProbeTimeout
-		planNote = "file planning hit the collection deadline — raw log list may be incomplete (stat on a hung mount cannot be cancelled)"
-		notes = append(notes, planNote)
-	}
-	var plannedBytes int64
-	for _, rf := range raw {
-		plannedBytes += rf.meta.IncludedBytes
-	}
-	report.Add(ProbeResult{
-		ID: "files:plan", Kind: "file", Status: string(planStatus),
-		DurationMS: time.Since(rawStart).Milliseconds(), Bytes: plannedBytes, Note: planNote,
-	})
-
-	// ② 单遍日志分析（S2）：窗口读 + 慢请求/错误签名/每小时计数/gap 同一次扫描
-	an := newAnalyzer(red)
-	stats := make([]logStats, 0, len(raw))
-	for _, rf := range raw {
-		if rf.meta.Status != StatusPresent && rf.meta.Status != StatusTruncated {
-			continue
-		}
-		// 只分析 logs/ 下的真日志：state/*.json 与 pid.txt 不是日志，按文本扫
-		// 只会把 JSON 行算进 other 级别，污染摘要口径
-		if !strings.HasPrefix(rf.meta.Name, "logs/") {
-			continue
-		}
-		if opts.DeadlineReached() {
-			notes = append(notes, "analysis stopped: bundle budget exhausted — logs-summary/errors cover only the files listed above")
-			report.Add(ProbeResult{ID: "analysis:" + rf.meta.Name, Kind: "analysis", Status: string(ProbeBudget), Note: "bundle budget exhausted"})
-			break
-		}
-		var st logStats
-		report.Timed("analysis:"+rf.meta.Name, "analysis", false, 0, func() (int64, string, ProbeStatus) {
-			st = an.analyze(rf.meta.Name, rf.abs, rf.size)
-			var note string
-			if st.windowed {
-				note = ">8MiB: analysed head 2MiB + tail 14MiB window only"
-			}
-			if st.partial {
-				note = joinNote(note, "analysis budget/pathological line — statistics incomplete")
-			}
-			return st.analyzed, note, ProbeOK
-		})
-		stats = append(stats, st)
-	}
-	errorsText := renderErrors(an)
-	summaryText := renderLogSummary(stats)
-
-	// ③ 平台基线（含 3s/命令 超时；整包预算靠 ctx）
-	platform := collectPlatform(ctx, runtimeGOOS(), opts.DataDir, red, opts.Now, opts.Deadline, report)
-	notes = append(notes, platform.Notes...)
-	if opts.DeadlineReached() {
-		notes = append(notes, "platform probe cut short: bundle budget exhausted")
-	}
-
-	// ④ 宿主/网络/TLS（S3①③②）+ 进程自观测跨平台（P-20261126-3 S2）：
-	// host.json process 段三平台装配（Windows=GetProcessTimes/psapi/toolhelp、
-	// Linux=/proc、darwin=ps best-effort；口径差异在 basis 字段）
-	host := collectHostInfo(ctx, runtimeGOOS(), opts.DataDir, opts.ProjectRoots, red, opts.Now)
-	proc, procOK := collectProcessSection()
-	host.Process = &proc
-	report.Add(ProbeResult{ID: "proc:host", Kind: "proc", Status: hostStatus(host), Note: hostNote(host)})
-	procStatus := ProbeOK
-	if !procOK {
-		procStatus = ProbeSkipped
-	}
-	report.Add(ProbeResult{ID: "proc:process", Kind: "proc", Status: string(procStatus),
-		Note: "process self-observation (" + runtimeGOOS() + "): " + host.Process.Note})
-	netInfo := collectNetInfo(runtimeGOOS(), opts.DataDir, red, opts.Now)
-	report.Add(ProbeResult{ID: "proc:net", Kind: "proc", Status: "ok", Note: netInfo.Reason})
-	tlsDoc := collectTLS(opts, red)
-	report.Add(ProbeResult{ID: "tls:cert", Kind: "file", Status: tlsStatus(tlsDoc), Note: tlsDoc.Reason})
-	tlsSummary, tlsCount, tlsFiles := collectTLSSummary(opts, raw, journalSample(platform), red)
-	report.Add(ProbeResult{
-		ID: "analysis:tls-summary", Kind: "analysis", Status: "ok", Deep: opts.Deep,
-		Bytes: int64(len(tlsSummary)),
-		Note:  fmt.Sprintf("scanned=%d files, handshakeErrorLines=%d", tlsFiles, tlsCount),
-	})
-
-	// ⑤ 存储/大文件：同一次 WalkDir（S2⑤），带 deadline（S3⑦）。轮转结论的
-	// ≤20 次 stat 也在同一个带截止时间的 goroutine 内完成——它是新加的 stat
-	// 面，不能绕过「所有文件探针都有 deadline」的纪律。
-	type storageOut struct {
-		st      StorageStats
-		files   LargeFilesReport
-		jsonOut string
-	}
-	storageStart := time.Now()
-	so, storageTimedOut := runDeadline(opts.Deadline, func() storageOut {
-		st, files := collectStorage(opts.DataDir, platform.Disk, red, opts.Now, opts.Deadline)
-		return storageOut{st: st, files: files, jsonOut: renderLargeFilesJSON(files, opts.DataDir, red)}
-	})
-	storage, largeFiles := so.st, so.files
-	storageStatus := ProbeOK
-	storageNote := ""
-	if storageTimedOut {
-		storageStatus = ProbeTimeout
-		storageNote = "storage walk hit the collection deadline (figures are a lower bound)"
-		notes = append(notes, storageNote)
-	} else if storage.Capped {
-		storageNote = "walk capped at entry limit"
-	}
-	largeFilesJSON := so.jsonOut
-	if largeFilesJSON == "" {
-		largeFilesJSON = skippedSection("large-files", "collection deadline reached during the storage walk")
-	}
-	report.Add(ProbeResult{ID: "walk:storage", Kind: "walk", Status: string(storageStatus),
-		DurationMS: time.Since(storageStart).Milliseconds(), Bytes: storage.Total.Bytes, Note: storageNote})
-	if !storageTimedOut {
-		report.Add(ProbeResult{ID: "walk:large-files", Kind: "walk", Status: "ok",
-			Note: fmt.Sprintf("reuses the storage walk; top=%d dataDirFiles=%d", len(largeFiles.Top), largeFiles.DataFiles)})
-	}
-
-	// ⑥ 目录清点（同样带 deadline；data/ 子树统计是另一次 walk）
-	inventoryStart := time.Now()
-	inventoryText, inventoryTimedOut := runDeadline(opts.Deadline, func() string { return renderInventory(opts.DataDir, red) })
-	inventoryStatus := ProbeOK
-	if inventoryTimedOut {
-		inventoryStatus = ProbeTimeout
-		inventoryText = "# inventory skipped: collection deadline reached while walking the data dir (stat on a hung mount cannot be cancelled)\n"
-		notes = append(notes, "inventory skipped at the collection deadline")
-	}
-	report.Add(ProbeResult{ID: "walk:inventory", Kind: "walk", Status: string(inventoryStatus),
-		DurationMS: time.Since(inventoryStart).Milliseconds(), Bytes: int64(len(inventoryText))})
-
-	// ⑦ dsh-web.log 摘要（头8MiB+尾16MiB+中段采样；绝不整读）。Stat/读窗口
-	// 同样可能撞挂死共享盘 → 带 deadline（S3⑦）
-	dshStart := time.Now()
-	dsh, dshTimedOut := runDeadline(opts.Deadline, func() dshCollected { return collectDshSummary(opts.DataDir, red) })
-	if dshTimedOut {
-		dsh = dshCollected{
-			status: ProbeTimeout,
-			note:   "dsh-web.log sampling hit the collection deadline (hung mount?)",
-			text:   "# dsh-web.log summary skipped: collection deadline reached while reading sampled windows\n",
-		}
-	}
-	report.Add(ProbeResult{ID: "analysis:dsh-web.log", Kind: "analysis", Status: string(dsh.status),
-		DurationMS: time.Since(dshStart).Milliseconds(), Bytes: dsh.bytes, Note: dsh.note})
-
-	// ⑧ deep pprof 档案（P-20261126-3 S3）：CPU 采样无条件收尾（补足时长窗；
-	// 即使后续门槛不收也必须 stop——采样器常开会持续吃开销），再装
-	// heap/block/mutex（有界预写→超限整份丢弃）与 goroutine 文本（可截断）。
-	// 只在 deep+api 档入包；CLI 形态（Runtime==nil）的 profiles 描述的是采集器
-	// 自身进程——与 goruntime 同理不采，如实 skipped。
-	var profileEntries []bundleEntry
-	profileNotes := []string{}
-	var cpuData []byte
-	var cpuBytes int64
-	var cpuSkipped string
-	var cpuWindow time.Duration
-	if cpuProf != nil {
-		cpuData, cpuBytes, cpuSkipped, cpuWindow = cpuProf.stop(opts.CPUProfileDuration)
-	}
-	if opts.Deep && opts.Runtime != nil {
-		if cpuProf != nil {
-			if cpuSkipped != "" {
-				report.Add(ProbeResult{ID: "profile:cpu", Kind: "profile", Status: string(ProbeSkipped),
-					Deep: true, Bytes: cpuBytes, Note: red.Line(cpuSkipped)})
-			} else {
-				report.Add(ProbeResult{ID: "profile:cpu", Kind: "profile", Status: string(ProbeOK),
-					Deep: true, Bytes: cpuBytes, Note: "cpu profile captured in the export window (includes the export's own CPU)"})
-				profileEntries = append(profileEntries, bundleEntry{
-					meta: Entry{
-						Name: "profiles/cpu", Status: StatusDerived, IncludedBytes: cpuBytes,
-						Reason: "deep+cpu=1 CPU profile (" + cpuWindow.Round(time.Millisecond).String() + " window, default 5s, injectable); written WHOLE or not at all; binary payload skips the text redactor — -trimpath builds embed no build-machine paths",
-					},
-					content: cpuData,
-				})
-			}
-		}
-		bin, texts := collectDeepProfiles(opts, red, report)
-		profileEntries = append(profileEntries, bin...)
-		profileEntries = append(profileEntries, texts...)
-		for _, p := range report.Probes() {
-			if p.Kind == "profile" && strings.HasPrefix(p.Note, "oversized") {
-				profileNotes = append(profileNotes, "profile "+p.ID+" skipped: "+p.Note)
-			}
-		}
-	} else if opts.Deep {
-		report.Add(ProbeResult{ID: "profile:*", Kind: "profile", Status: string(ProbeSkipped),
-			Deep: true, Note: "offline CLI collection: profiles would describe the collector process, not the service"})
-	}
-
-	runtimeText := renderRuntime(opts, red)
-	selfCheckText, statusText, rtNotes := renderRuntimeSections(opts, red)
-	notes = append(notes, rtNotes...)
-	// includedBytes 口径如实标注：脱敏/路径归一只会让写入文本变短，manifest
-	// 计的是「计划覆盖的源字节」——排障时不至于拿它跟 zip 实际体积对不上而
-	// 怀疑包被截了
-	notes = append(notes, "manifest includedBytes counts SOURCE bytes covered by the pack plan; masking/path normalization can only shrink the written text")
-
-	b := &Bundle{now: opts.Now, Report: report}
-	entries := make([]bundleEntry, 0, len(raw)+30)
-	add := func(name, source, status string, original int64, content []byte, reason string) {
-		entries = append(entries, bundleEntry{
-			meta: Entry{
-				Name: name, Source: source, Status: status,
-				OriginalBytes: original, IncludedBytes: int64(len(content)),
-				Reason: reason,
-			},
-			content: content,
-		})
-	}
-	add("README.txt", "", StatusDerived, 0, []byte(renderReadme(opts)), "")
-	add("logs-summary.txt", "", StatusDerived, 0, []byte(summaryText), "")
-	add("slow-requests.txt", "", StatusDerived, 0, []byte(an.renderSlowRequests()),
-		"slow [GIN] lines (>=1s), Top500, query strings dropped at parse time")
-	add("stalls.txt", "", StatusDerived, 0, []byte(an.renderStallsFile(opts.Now, red)),
-		"watchdog primary + log gaps as historical context (gaps without a spanning request are marked likely-idle)")
-	add("errors.txt", "", StatusDerived, 0, []byte(errorsText),
-		fmt.Sprintf("WARN+ERROR first occurrence per signature (masked=%t), capped at %d lines / %d bytes; repeated signatures counted with first/last", opts.Mask, errorsMaxLines, errorsMaxBytes))
-	add("dsh-summary.txt", "", StatusDerived, 0, []byte(dsh.text),
-		"dsh-web.log sampled windows only: head 8MiB + tail 16MiB + middle samples; line counts are estimated")
-	add("platform.txt", "", StatusDerived, 0, []byte(formatPlatformText(platform)), "")
-	add("tls-summary.txt", "", StatusDerived, 0, []byte(tlsSummary),
-		"TLS handshake errors found in packed logs (+journal sample); count scope is the bundle, not the whole host history")
-	add("state/host.json", "", StatusDerived, 0, []byte(renderHostJSON(host)),
-		"Linux /proc primary (mounts/diskstats/PSI/status/wchan/io/limits/cgroup); command fallbacks use WaitDelay=500ms")
-	add("state/host-history.json", "", StatusDerived, 0, []byte(renderHostHistoryJSON()),
-		"10s sampling ring (360 points = 1h), started by the service lifecycle; host CPU%/RSS sampled on ALL platforms (P-20261126-3 S2), /proc host fields on Linux only — offline CLI writes skipped")
-	add("state/goruntime.json", "", StatusDerived, 0, []byte(renderGoRuntimeJSON(opts.Source)),
-		"Go runtime snapshot (MemStats/GC stats/goroutines/OS threads) + 60s trend ring (120 points = 2h): heap/goroutine/GC-pause deltas — CLI form describes the collector process and says so (scope)")
-	add("state/routes.json", "", StatusDerived, 0, []byte(renderRoutesJSON(opts.Now, opts.Source)),
-		"route-level hot-spot aggregation, 24h window in fixed hourly buckets: count/totalMs/maxMs/4xx/5xx per route template; WS connections count only (their duration is the connection lifetime); *api-other*/*static* are the unmatched tracks")
-	add("state/net.json", "", StatusDerived, 0, []byte(renderNetJSON(netInfo)),
-		"addresses/MTU/default route/DNS/TCP states+retransmits/per-interface counters; proxy env hosts only (userinfo never packed)")
-	add("state/tls.json", "", StatusDerived, 0, []byte(renderTLSJSON(tlsDoc)),
-		"certificate PUBLIC metadata only (fingerprint/validity/SAN/self-signed); private key is never read")
-	// 注入面派生文件（进程内时间线 + share-health + self-probe）
-	for _, d := range inProcessDerivedSections(opts, red) {
-		add(d.Name, "", StatusDerived, 0, []byte(d.Content), d.Reason)
-	}
-	for _, d := range runtimeDerivedSections(opts) {
-		add(d.Name, "", StatusDerived, 0, []byte(d.Content), d.Reason)
-	}
-	// 浏览器侧报告（P-20261126-2 S2）：条件性条目——?clientReport=1 在场才出现；
-	// 在场而无关联报告注 absent（absent 在 WriteZip 里只进 manifest 不进 zip，
-	// 与更新链日志缺席同一证据语义）
-	if cr := opts.ClientReport; cr != nil {
-		if len(cr.Report) > 0 {
-			add("state/browser.json", "", StatusDerived, 0, cr.Report, cr.Reason)
-		} else {
-			add("state/browser.json", "", StatusAbsent, 0, nil, cr.Reason)
-		}
-	}
-	add("state/runtime.json", "", StatusDerived, 0, []byte(runtimeText), "")
-	add("state/selfcheck.json", "", StatusDerived, 0, []byte(selfCheckText), "")
-	add("state/update-status.json", "", StatusDerived, 0, []byte(statusText), "")
-	add("state/data-dir-inventory.txt", "", StatusDerived, 0, []byte(inventoryText),
-		"metadata only (existence/mode/size/entry counts); credential paths never packed")
-	add("state/storage.json", "", StatusDerived, 0, []byte(renderStorageJSON(storage)),
-		"storage statistics only (size/entry counts; file content never read)")
-	add("state/large-files.json", "", StatusDerived, 0, []byte(largeFilesJSON),
-		"top 20 files from the SAME storage walk (no extra walk); data/ counts only, no file names")
-	add("state/collection-report.json", "", StatusDerived, 0, []byte(report.render()),
-		"per-probe status/duration/skip reason (ok|skipped|timeout|budget|denied) + logWrite probe")
-	// deep 档案条目（二进制面：content 原字节直写 zip，status=derived）
-	entries = append(entries, profileEntries...)
-	if len(profileNotes) > 0 {
-		notes = append(notes, profileNotes...)
-	}
-	if opts.Deep && opts.Runtime != nil {
-		notes = append(notes, "profiles/* are standard pprof gzip protobuf, written WHOLE or dropped WHOLE (never truncated); "+
-			"the binary face is not passed through the text redactor — -trimpath builds embed no build-machine absolute paths")
-	}
-	for _, rf := range raw {
-		rf := rf
-		entries = append(entries, bundleEntry{
-			meta: rf.meta,
-			open: func() (io.ReadCloser, error) { return openRaw(rf.abs, rf.size, rf.inc, red) },
-		})
-	}
-	// manifest.json 落位 README 之后（下载一开始先看见包里有什么）
-	manifestIdx := 1
-	entries = append(entries, bundleEntry{})
-	copy(entries[manifestIdx+1:], entries[manifestIdx:])
-	entries[manifestIdx] = bundleEntry{}
-
-	b.entries = entries
-	// manifest 是自引用（自身大小影响自身内容）：定长迭代到不动点，
-	// 3 轮内必收敛（大小数字位数变化有限）
-	var manifestJSON []byte
-	for i := 0; i < 4; i++ {
-		meta := make([]Entry, 0, len(entries))
-		for j, e := range entries {
-			if j == manifestIdx {
-				meta = append(meta, Entry{
-					Name: "manifest.json", Status: StatusDerived,
-					IncludedBytes: int64(len(manifestJSON)),
-					Reason:        "self-reference — includedBytes is this file's actual size; the field is estimated to a fixed point",
-				})
-				continue
-			}
-			meta = append(meta, e.meta)
-		}
-		b.Manifest = Manifest{
-			SchemaVersion: 1,
-			GeneratedAt:   opts.Now.Format(time.RFC3339),
-			Version:       opts.Version,
-			Source:        opts.Source,
-			GOOS:          runtimeGOOS(),
-			GOARCH:        runtimeGOARCH(),
-			Mask:          opts.Mask,
-			LogDays:       opts.LogDays,
-			Deep:          opts.Deep,
-			Entries:       meta,
-			Notes:         dedupeNotes(notes),
-		}
-		b.Manifest.Totals = sumTotals(meta)
-		next, err := json.MarshalIndent(b.Manifest, "", "  ")
-		if err != nil {
-			return nil, fmt.Errorf("diagnostics: marshal manifest: %w", err)
-		}
-		converged := len(next) == len(manifestJSON)
-		manifestJSON = next
-		if converged {
-			break
-		}
-	}
-	b.entries[manifestIdx] = bundleEntry{
-		meta: Entry{
-			Name: "manifest.json", Status: StatusDerived,
-			IncludedBytes: int64(len(manifestJSON)),
-			Reason:        "self-reference — includedBytes is this file's actual size; the field is estimated to a fixed point",
-		},
-		content: manifestJSON,
-	}
-	return b, nil
+	env := newStepEnv(ctx, opts, budget)
+	runCollectionSteps(env)
+	return assembleBundle(env)
 }
 
 // DeadlineReached 整包预算是否已耗尽（采集各阶段自行让路）

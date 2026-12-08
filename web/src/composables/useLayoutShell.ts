@@ -546,6 +546,18 @@ export function useLayoutShell() {
     }
   }
 
+  // 聚焦活动终端 pane（P-20261127-4 三态「聚焦轴」共用）：双 nextTick 等 TerminalView
+  // 随 bottomTab v-if 挂载（createNewTerminal/sendToTerminal 同口径）；无活动 tab 静默返回
+  function focusActiveTerminalPane() {
+    void nextTick(() => nextTick(() => {
+      const tv = bottomPanelRef.value?.terminalRef as
+        | { focusActivePane?: () => void }
+        | null
+        | undefined
+      tv?.focusActivePane?.()
+    }))
+  }
+
   // 全局快捷键（Esc/B/`/W/Tab/K/P/F/O/Alt+↑↓/锁定）抽至 useLayoutKeyboard
   useLayoutKeyboard({
     // 自定义弹层（大纲/任务运行器/全工程搜索/通知中心）打开时同样门控全局
@@ -590,13 +602,26 @@ export function useLayoutShell() {
     restoreWorkspacePreset: (index: number) => { void snapshotApi.restoreSnapshotByIndex(index) },
     openSettings,
     isLocked: () => lockStore.isLocked,
+    // Ctrl+` 三态终端键（P-20261127-4，对标 VS Code/JetBrains 惯例）：未开/非 terminal
+    // tab → 开+切 terminal tab+聚焦活动 pane；已开未聚焦 → 只聚焦不关（「去终端」，
+    // 旧纯开合与意图相反）；已聚焦 → 收回。焦点判定 = activeElement 落底栏容器
+    // （contains，helper textarea/tab 条钮等面板内焦点一律算已聚焦）；遮挡让位在
+    // useLayoutKeyboard veto（hasBlockingOverlay）；浮动窗不参与（收回走 Esc 链
+    // dockTopFloatBack 既有分工），浮窗焦点在面板 DOM 子树内按已聚焦计
     toggleTerminalPanel: () => {
-      if (showBottomPanel.value && bottomTab.value === 'terminal') {
-        showBottomPanel.value = false
-      } else {
+      if (!showBottomPanel.value || bottomTab.value !== 'terminal') {
         bottomTab.value = 'terminal'
         showBottomPanel.value = true
+        focusActiveTerminalPane()
+        return
       }
+      const panelEl = bottomPanelRef.value?.$el as HTMLElement | null | undefined
+      const focused = document.activeElement as HTMLElement | null
+      if (panelEl && focused && panelEl.contains(focused)) {
+        showBottomPanel.value = false
+        return
+      }
+      focusActiveTerminalPane()
     },
     // Ctrl/Cmd+Shift+` 新建终端直达（P-20261002-38）：先确保底部终端面板可见
     // 再创建——直达语义非 toggle（已开也照建，对标 VS Code 新建终端键位）；

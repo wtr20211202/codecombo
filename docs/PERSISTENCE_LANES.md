@@ -185,6 +185,8 @@ doc 同 24h TTL 双上界；可查询元数据 = 同目录 sidecar JSON（share 
 清账——总覆盖 ≈ 2×保留窗口；可查询状态仍以车道 1 `auditlog` kind 为准直到
 出窗，文件是离线留档 trail 非查询面）。
 
+诊断自动快照存档 `diagnostics/auto/`（P-20261127-6，`server/diagnostics/autosnap.go`）：内存态证据（goruntime/routes/requests/host-history/stalls 环+栈/浅文本档案）周期原子落 `$DATA_DIR/diagnostics/auto/snap-<ts>.json`（tmp+rename，写一半不留半截）+ stall 时刻 `dump-<ts>.txt`——**车道 2 但不走 artifacts/ 前缀**：诊断证据面与 `logs/`/`crash.log` 同域驻留 DataDir（采集器/手册/agent 文档按 diagnostics 命名域寻址，拆去 artifacts 会割裂证据阅读路径），保留策略第一天就有（环形 3 份+总量 10MB 双兜底，字节封顶优先于份数、保底 2 份，.tmp 残件随轮回收）；可查询元数据 = 清单端点 `GET /api/system/diagnostics/auto-snapshots` 现读盘面（不建第二账本——文件本身即事实源，无字段级查询需求）；快照器停摆/功能关（设置 agentDiagAutoSnapshotMin=0）目录自然缺席，升级零影响；内容在采集时刻过 Redactor，信任域=本机。
+
 **车道 3 现状**：用户工作区（文件 API / gitops / merge 冲突读取）、git hook 与
 credential-helper 配置注入、tmux.conf / shellint 脚本、agent 技能安装
 （`server/agentops/install.go` → `~/.claude/skills/` 等）、claude 会话 `.jsonl` 只读消费
@@ -273,6 +275,7 @@ credential-helper 配置注入、tmux.conf / shellint 脚本、agent 技能安�
 | `ls.localeSuggestDismissed` | sc.localeSuggestDismissed（语言建议一次性关闭） | localStorage | ✓ useLocaleSuggest 读 | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | —（一次性关闭无清除点） | — |
 | `ls.approvalGuideDismissed` | sc.approvalGuideDismissed（审批指南一次性关闭） | localStorage | ✓ useApprovalGuide 读 | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | —（一次性关闭无清除点） | — |
 | `ls.approvalRuleSuggestShown` | sc.approvalRuleSuggestShown（审批建议节流，单键 JSON map） | localStorage | ✓ 读回判定（approvalPattern） | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | —（无清除点） | 单键而非 per-pattern：safeStorage 无键枚举面（注释在案） |
+| `ls.approvalBadge.pos` | sc.approvalBadge.pos（放行徽标收起色点视口坐标，单键 JSON 载荷 {x,y}） | localStorage | ✓ 模块级 ref 一次读（utils/approvalBadgePos），收起渲染恒钳制视口内 | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | 设置→通用「复位色点位置」清（P-20261203-2） | P-20261203-2：收起色点拖动落定写入（阈值 5px 判点击/拖动，悬浮球 ballPos 同构先例）；仅视口坐标非敏感；读写收口 utils/approvalBadgePos 单模块（badge 拖动与设置复位共用同一 ref） |
 | `ls.gitignoreSuggest.dismissed` | sc.gitignoreSuggest.dismissed.<projectId>（gitignore 建议按项目一次性关闭，动态前缀族） | localStorage | ✓ GitPanel 读 | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | —（一次性关闭无清除点） | — |
 | `ls.rfm` | sc.rfm.cwd.<hostId> / sc.rfm.mem.<hostId>（远程文件浏览器目录/路径记忆，动态前缀族 2 键） | localStorage | ✓ useRemoteFileBrowser 读（cwd 裸读在案豁免） | ✓ 保持 | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | —（设备本地偏好口径，注释在案） | — |
 | `ls.morningBrief` | sc.morningBrief.<yyyy-MM-dd>（晨报当日已阅，动态前缀族） | localStorage | ✓ 同日读 | ✓ 保持（当日） | 同设备共享（后写赢） | ✗（设备本地） | ✗（设备本地） | 按日轮换自然失效（零清理负担，注释在案） | — |

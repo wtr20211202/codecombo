@@ -342,7 +342,9 @@ export default {
     // digit capture chain, reconciled by the audit script)
     workspacePresets: 'Restore workspace preset (#N in list)',
     openSettings: 'Open Settings',
-    toggleTerminal: 'Show/hide terminal panel',
+    // P-20261127-4 tri-state rewording (the old "Show/hide" is misleading under the
+    // new semantics): closed→open+focus / open unfocused→focus / focused→collapse
+    toggleTerminal: 'Focus / toggle terminal panel',
     newTerminal: 'New terminal',
     previewToggle: 'Show/hide port preview panel',
     closeTab: 'Close active tab',
@@ -409,10 +411,14 @@ export default {
     scopeApproval: 'Approval pending',
     scopeMonitor: 'Duty dashboard',
     scopeNotes: 'Notes panel',
+    scopeFiles: 'File tree',
     scopeFilterLabel: 'Filter by scope',
     // Approval keyboard adjudication (P-20261003-1) cheat-sheet rows: active while a pending card is on screen and focus is outside inputs
     // Notes panel group (P-20261107-5): notes domain keys (useNotesKeyboard focus scope)
     groupNotes: 'Notes panel',
+    // File tree group (P-20261204-1): tree container focus-domain key (tree-list keydown hardcoded)
+    groupFiles: 'File tree',
+    filesRename: 'Rename selected file (tree row)',
     groupApproval: 'Approval pending',
     approvalAllowOnce: 'Allow once',
     approvalTier: 'Allow with horizon (1/2/3 in popover)',
@@ -507,6 +513,9 @@ export default {
     agentApprovalModeAllow: 'Always allow (no prompts)',
     agentApprovalMode24hHint: 'Saving starts a fresh 24-hour window; prompts resume automatically after expiry',
     agentApprovalMode24hRemaining: 'Active: {remaining} left; prompts resume automatically after expiry',
+    approvalBadgePosReset: 'Reset dot position',
+    approvalBadgePosResetTitle: 'If the collapsed allow-badge dot was dragged, restore it to the default bottom-right anchor',
+    approvalBadgePosResetDone: 'Dot position reset',
     approvalRecordingLabel: 'Approval process recording (capture terminal during approval windows, off by default)',
     uiSnapshotLabel: 'User context snapshot (share current file/line/panels/terminal session with agents, on by default)',
     // Session startup context (P-20261006-47): workspace background auto-attached to new agent sessions
@@ -4315,7 +4324,6 @@ export default {
     // Cap hit while enumerating a dropped directory tree
     dropFolderTruncated: 'Dropped content is large — only the first {n} files were collected',
     viewOnPlatform: 'View on {platform}',
-    f2RenameHint: 'Select a file and press F2 to rename',
     batch: {
       download: 'Download selected ({n} items)',
       share: 'Share selected ({n} items)',
@@ -4988,6 +4996,8 @@ export default {
     // Layout lock (P-20261003-180): anti-misclick toggle — splitter/tab/tree drags are short-circuited while locked
     layoutLockOn: 'Lock layout (prevents accidental splitter/tab/file-tree drags; clicks and keyboard unaffected)',
     layoutLockOff: 'Unlock layout',
+    // Locked-drag toast (P-20261204-2 S2②): explains why the drag was short-circuited and how out
+    layoutLockedDragToast: 'Layout is locked — dragging is disabled (topbar lock icon unlocks)',
     welcomeStart: 'Start',
     welcomeRecent: 'Recent',
     welcomeNoRecent: 'No recent files yet',
@@ -5256,8 +5266,14 @@ export default {
       purge: 'Delete permanently (irreversible)',
       purgeConfirm: 'Click again to confirm permanent deletion',
       purgeFailed: 'Permanent deletion failed',
-      // S2 tag ruling chain: state that "Load server version" also discards unsaved tag edits
-      conflictDetected: 'The note was modified externally (agent or another device); "Load server version" also discards unsaved tag edits',
+      // S2 tag ruling chain: state that "Load server version" also discards unsaved tag edits.
+      // P-20261205-2 recalibration: auto-merge only accepts pure tail appends — a shown
+      // bar means "content was rewritten/deleted externally and cannot be auto-merged"
+      // (including non-overlapping replacements), not the broad "was modified externally"
+      conflictDetected: 'Note content was rewritten or deleted externally and cannot be auto-merged; "Load server version" also discards unsaved tag edits',
+      // P-20261205-2: visible feedback after a true conflict was merged via strict
+      // tail-append (merge is a programmatic value swap — undo stack may reset)
+      autoMerged: 'Merged external additions automatically',
       conflictOverwrite: 'Overwrite with mine',
       conflictLoad: 'Load server version',
       conflictSaveAs: 'Save as new note',
@@ -5596,6 +5612,11 @@ export default {
   commits: {
     selectBranchTag: 'Select branch/tag',
     searchCommits: 'Search...',
+    // Search scope (P-20261130-1-S2): default to selected branch, "All branches" opt-in global tier
+    searchAllBranches: 'All branches',
+    searchScopeBranch: 'Branch {branch}',
+    searchScopeAll: 'All branches',
+
     dateRange: 'Date range',
     noMatch: 'No matching commits',
     loadMore: 'Scroll for more…',
@@ -6810,7 +6831,9 @@ export default {
       h24Applied: 'Allowed for 24 hours; prompts resume automatically',
     },
     // Persistent allow badge (P-20261002-126 + P-20261003-316 per-tier wording):
-    // hover hint / click to the Settings recovery entry; 24h tier shows remaining
+    // hover hint / click to the Settings recovery entry; 24h tier shows remaining.
+    // Collapsed form (P-20261203-1): hover-revealed × / collapsed dot title +
+    // aria-label (dot hint = per-tier semantics + restore guidance composed)
     badge: {
       always: 'Global allow on',
       h24: '24h allow on · {remaining} left',
@@ -6821,6 +6844,8 @@ export default {
       tipAlways: 'Global allow is on: high-risk operations no longer prompt for approval. Click to restore "Ask every time" in Settings',
       tip24h: '24-hour allow is on: high-risk operations temporarily skip prompts and resume automatically at expiry. Click to view/change in Settings',
       tipSession: 'Session allow is on: granted sessions skip prompts; restored when sessions close. Click to change in Settings',
+      collapseTip: 'Collapse the allow indicator (allow stays on; click the dot to restore)',
+      collapsedTip: 'Click to restore the full badge; drag to reposition',
     },
     // Keyboard adjudication (P-20261003-1): 1/2/3 pick a verdict directly
     // (key 2 opens the horizon picker; 1/2/3 inside pick a tier; action buttons
@@ -7570,7 +7595,8 @@ export default {
     actions: {
       toggleSidebar: 'Show/hide sidebar',
       newTerminal: 'New terminal',
-      toggleTerminal: 'Show/hide terminal panel',
+      // P-20261127-4 tri-state rewording, kept in sync with shortcuts.toggleTerminal
+      toggleTerminal: 'Focus / toggle terminal panel',
       previewToggle: 'Show/hide port preview panel',
       closeTab: 'Close current tab',
       cycleTab: 'Cycle editor tabs',
@@ -7772,6 +7798,7 @@ export default {
       diagStartedNoProbe: 'Diagnostics download started (size preview failed — size unknown)',
       diagPreviewFailed: 'Size preview failed (download started)',
       diagClientReportFailed: 'Browser snapshot upload failed — this bundle excludes the browser report (server-side evidence downloads as usual)',
+      diagTerminalEventsFailed: 'Terminal events upload failed — this bundle excludes the terminal-event forensics (the bundle downloads as usual)',
       // Browser-side diagnostics (P-20261124-2 S1a⑤): local JSON download, never via server;
       // the same snapshot is uploaded on success; exporting diagnostics attaches its own
       // fresh snapshot automatically (P-20261127-1) — clicking this button first is not required
@@ -7780,6 +7807,14 @@ export default {
       browserDiagDone: 'Browser diagnostics downloaded ({n} records)',
       browserDiagFailed: 'Failed to build browser diagnostics — try again',
       browserDiagNotAttached: 'Browser diagnostics saved locally; attaching to the server bundle failed',
+      // Auto snapshots (P-20261127-6): periodic in-process evidence persistence —
+      // status line + latest snapshot direct download
+      autoSnapState: 'Auto snapshot: last {time} · {n} kept · {size} total',
+      autoSnapEmpty: 'Auto snapshot: none yet (the first lands after the {min}-min cycle)',
+      autoSnapOff: 'Auto snapshot: off (set agentDiagAutoSnapshotMin to enable)',
+      autoSnapCorrupt: '{n} corrupt archive(s)',
+      autoSnapDownload: 'Download latest snapshot',
+      autoSnapTip: 'In-process evidence (GC/heap trend, route hot spots, slow requests, host ring, stall stacks, shallow text profiles) is periodically persisted under the data directory diagnostics/auto/ (3-file ring + 10 MB total cap, line-by-line sanitised with the same rules as the diagnostics pack, stored on this machine only — never sent anywhere); nothing is written while the process is stalled, and one catch-up snapshot is taken after recovery (rate-limited to 1/hour). Manual exports attach the latest by default (export param autoSnapshot=0 opts out); tune the cycle via setting agentDiagAutoSnapshotMin (0=off, takes effect on the next round)',
       footnote: 'Shows the tail window of recent writes; full files rotate daily under the data directory logs/ (the diagnostics bundle takes the whole set)',
     },
     // Disk usage (P-20261002-12): panel card + watchdog notification templates
@@ -8604,6 +8639,7 @@ export default {
       diagnostics: {
         export: 'Export diagnostics bundle',
         client_report: 'Upload browser-side diagnostic report (system, in-memory 5-minute window)',
+        terminal_events: 'Upload terminal-event forensics (system, in-memory 5-minute window)',
       },
       approval: {
         export: 'Export decision history CSV',

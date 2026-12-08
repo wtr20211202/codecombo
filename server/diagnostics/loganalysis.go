@@ -678,3 +678,49 @@ func renderHourly(hours map[string]*hourBucket) string {
 	b.WriteString("\n")
 	return b.String()
 }
+
+// logAnalysisStep 编排单元②（P-20261127-2）：单遍日志分析。载荷落黑板
+// （an/logStats/errorsText/summaryText），消费方是装配段四份派生文本。
+type logAnalysisStep struct{}
+
+func (logAnalysisStep) id() string       { return "log-analysis" }
+func (logAnalysisStep) kind() string     { return "analysis" }
+func (logAnalysisStep) phase() stepPhase { return phaseMain }
+
+func (logAnalysisStep) run(env *stepEnv) {
+	// 单遍日志分析（P-20261124-1 S2）：窗口读 + 慢请求/错误签名/每小时计数/gap
+	// 同一次扫描
+	an := newAnalyzer(env.red)
+	stats := make([]logStats, 0, len(env.board.raw))
+	for _, rf := range env.board.raw {
+		if rf.meta.Status != StatusPresent && rf.meta.Status != StatusTruncated {
+			continue
+		}
+		// 只分析 logs/ 下的真日志：state/*.json 与 pid.txt 不是日志，按文本扫
+		// 只会把 JSON 行算进 other 级别，污染摘要口径
+		if !strings.HasPrefix(rf.meta.Name, "logs/") {
+			continue
+		}
+		if env.budgetReached() {
+			env.notef("analysis stopped: bundle budget exhausted — logs-summary/errors cover only the files listed above")
+			env.report.Add(ProbeResult{ID: "analysis:" + rf.meta.Name, Kind: "analysis", Status: string(ProbeBudget), Note: "bundle budget exhausted"})
+			break
+		}
+		var st logStats
+		env.report.Timed("analysis:"+rf.meta.Name, "analysis", false, 0, func() (int64, string, ProbeStatus) {
+			st = an.analyze(rf.meta.Name, rf.abs, rf.size)
+			var note string
+			if st.windowed {
+				note = ">8MiB: analysed head 2MiB + tail 14MiB window only"
+			}
+			if st.partial {
+				note = joinNote(note, "analysis budget/pathological line — statistics incomplete")
+			}
+			return st.analyzed, note, ProbeOK
+		})
+		stats = append(stats, st)
+	}
+	env.board.an = an
+	env.board.errorsText = renderErrors(an)
+	env.board.summaryText = renderLogSummary(stats)
+}

@@ -18,12 +18,14 @@ import { useI18n } from '../../composables/useI18n'
 import { useAgentFix } from '../../composables/useAgentFix'
 import { copyText } from '../../utils/clipboard'
 import { formatBytes } from '../../utils/bytes'
+import { formatDateTime } from '../../utils/git'
 import { triggerDirectDownload } from '../../utils/directDownload'
 import { serverLogApi, type ServerLogTail } from '../../api/domains/system'
-import { diagnosticsApi, type DiagnosticsProbe } from '../../api/domains/diagnostics'
+import { diagnosticsApi, type AutoSnapshotListReport, type DiagnosticsProbe } from '../../api/domains/diagnostics'
 import {
   buildBrowserDiagnosticsPayload,
   buildServerClientReport,
+  buildTerminalEventsReport,
   downloadBrowserDiagnostics,
 } from '../../utils/browserDiagnostics'
 
@@ -73,9 +75,44 @@ async function fetchDates(): Promise<void> {
   }
 }
 
+// ── 自动快照状态（P-20261127-6 S4）──
+// 最近采集时刻/份数/占用一行读数（读数失败整行降级缺席，不弹全局噪音）——
+// 快照存档是周期落盘的崩溃前证据窗，这里只做可见性，采集节奏全在服务端
+const autoSnap = ref<AutoSnapshotListReport | null>(null)
+
+async function fetchAutoSnap(): Promise<void> {
+  try {
+    const res = await diagnosticsApi.autoSnapshots({ silent: true })
+    autoSnap.value = res.data ?? null
+  } catch {
+    autoSnap.value = null
+  }
+}
+
+const autoSnapText = computed(() => {
+  const a = autoSnap.value
+  if (!a) return ''
+  if (a.count > 0 && a.latest) {
+    return t('monitor.serverLog.autoSnapState', {
+      time: formatDateTime(a.latest.generatedAt),
+      n: a.count,
+      size: formatBytes(a.totalBytes),
+    })
+  }
+  if (a.intervalMin > 0) return t('monitor.serverLog.autoSnapEmpty', { min: a.intervalMin })
+  return t('monitor.serverLog.autoSnapOff')
+})
+
+// 最新快照直链下载（同源原生 GET，服务端固定文件名）——存档在盘时才可点
+function downloadLatestSnapshot(): void {
+  const name = autoSnap.value?.latest?.file || 'codecombo-auto-snapshot.json'
+  triggerDirectDownload(diagnosticsApi.latestAutoSnapshotUrl(), name)
+}
+
 function refresh(): void {
   void fetchTail()
   void fetchDates()
+  void fetchAutoSnap()
 }
 
 // 搜索防抖 400ms：每键入一击都会触发一次窗口请求（服务端过滤），防抖压成末值
@@ -92,6 +129,7 @@ watch(date, () => void fetchTail())
 onMounted(() => {
   void fetchDates()
   void fetchTail()
+  void fetchAutoSnap()
 })
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
@@ -154,16 +192,32 @@ async function exportDiagnostics(): Promise<void> {
   // 恒发新快照不读「点过 A 没有」（lastReportPostAt 5min 前端窗口已退役）：
   // 环实时变、最新最有价值；服务端单 session ≤4 份滚动封顶天然兜底，前端无需
   // 去重。POST 只由本次显式点击触发，零自动后台申报（P-2b 隐私承诺不变）
+  // 单次构造（P-20261126-2 B1 纪律）：client-report 与 terminal-events 两腿
+  // 及其裁剪（各最新 50 条）共用同一份本地快照；本地 Blob（按钮 A）仍是
+  // terminalEvents 80 条全量——口径差异（Blob 全量 vs POST 50 条）在构造处
+  // 统一截断并注记（P-20261207-3）
+  const payload = buildBrowserDiagnosticsPayload()
   let attachClient = false
   try {
-    const snapshot = buildServerClientReport(buildBrowserDiagnosticsPayload())
-    await diagnosticsApi.postClientReport(snapshot, { timeout: 3000, silent: true })
+    await diagnosticsApi.postClientReport(buildServerClientReport(payload), { timeout: 3000, silent: true })
     attachClient = true
   } catch {
     // 轻提示不阻断：直链随后照常触发（attachClient 保持 false=纯服务端包）
     message.warning(t('monitor.serverLog.diagClientReportFailed'))
   }
-  triggerDirectDownload(diagnosticsApi.exportUrl({ days: 3, deep, clientReport: attachClient }), 'codecombo-diagnostics.zip')
+  // 终端事件取证腿（P-20261207-3）：串行于 client-report 之后——首个响应种下
+  // 的 sc_diag_session cookie 在本请求自动携带，服务端复用同一 sid 不重铸；
+  // 若并行发两请求会都无 cookie 各铸 sid，后发 Set-Cookie 覆盖打回另一腿关联。
+  // 3s 超时 silent，失败轻提示不阻断；旧服务端 404 降级：terminalEvents 参数
+  // 不带，导出照常（与 clientReport 两腿各自独立判态）
+  let attachTerm = false
+  try {
+    await diagnosticsApi.postTerminalEvents(buildTerminalEventsReport(payload), { timeout: 3000, silent: true })
+    attachTerm = true
+  } catch {
+    message.warning(t('monitor.serverLog.diagTerminalEventsFailed'))
+  }
+  triggerDirectDownload(diagnosticsApi.exportUrl({ days: 3, deep, clientReport: attachClient, terminalEvents: attachTerm }), 'codecombo-diagnostics.zip')
   message.success(
     diagProbe.value
       ? t('monitor.serverLog.diagStarted', { size: diagSizeText.value })
@@ -380,6 +434,39 @@ function exportBrowserDiagnostics(): void {
       </div>
     </div>
 
+    <!-- 自动快照状态行（P-20261127-6）：最近采集时刻/份数/占用一行读数 +
+         最新快照直链；title 写明落盘路径与内容域（「包留在用户机器」信任域，
+         设置页声明面）。损坏计数用警示 chip 浮出（坏文件不是静默消失） -->
+    <div
+      class="svclog-autosnap"
+      data-testid="svclog-autosnap"
+    >
+      <span
+        v-if="autoSnapText"
+        class="svclog-count"
+        :title="t('monitor.serverLog.autoSnapTip')"
+        data-testid="svclog-autosnap-state"
+      >{{ autoSnapText }}</span>
+      <span
+        v-if="autoSnap && autoSnap.corrupt > 0"
+        class="svclog-chip svclog-chip-warn"
+        data-testid="svclog-autosnap-corrupt"
+      >{{ t('monitor.serverLog.autoSnapCorrupt', { n: autoSnap.corrupt }) }}</span>
+      <NButton
+        v-if="autoSnap && autoSnap.count > 0"
+        size="tiny"
+        quaternary
+        :title="t('monitor.serverLog.autoSnapTip')"
+        data-testid="svclog-autosnap-download"
+        @click="downloadLatestSnapshot"
+      >
+        <template #icon>
+          <DownloadOutline />
+        </template>
+        {{ t('monitor.serverLog.autoSnapDownload') }}
+      </NButton>
+    </div>
+
     <p class="svclog-footnote">
       {{ t('monitor.serverLog.footnote') }}
     </p>
@@ -437,4 +524,6 @@ function exportBrowserDiagnostics(): void {
   white-space: nowrap;
 }
 .svclog-footnote { margin: 0; font-size: var(--fs-meta-min, 11.5px); color: var(--text-dim); }
+/* 自动快照状态行：读数贴左 + 下载按钮随后（窄屏换行由 wrap 承担，动作行同款） */
+.svclog-autosnap { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 </style>

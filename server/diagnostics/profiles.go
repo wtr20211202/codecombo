@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/pprof"
+	"strings"
 	"sync"
 	"time"
 )
@@ -211,4 +212,80 @@ func ProfileSamplingRates() (blockRate, mutexFraction int, installed bool) {
 	profileRatesConfigured.mu.Lock()
 	defer profileRatesConfigured.mu.Unlock()
 	return profileRatesConfigured.blockRate, profileRatesConfigured.mutexFraction, profileRatesConfigured.installed
+}
+
+// cpuStartStep 编排单元 pre（P-20261127-2）：CPU 档案先行开表。句柄落黑板
+// cpuProf，由 profilesStep（derived 段）无条件 stop 收尾——开表/收尾拆两处
+// 是行为的一部分（采样窗与其余探针并发），本单元绝不 stop。
+type cpuStartStep struct{}
+
+func (cpuStartStep) id() string       { return "cpu-start" }
+func (cpuStartStep) kind() string     { return "profile" }
+func (cpuStartStep) phase() stepPhase { return phasePre }
+
+func (cpuStartStep) run(env *stepEnv) {
+	// CPU 档案先行开表（P-20261126-3 S3/B1）：采样窗与 ①-⑦ 的采集工作并发
+	// 运行——采到的窗口含导出自身 CPU（README 注明口径）；stop 在 ⑦ 之后
+	// 补足剩余时长并记账（启动失败也经 stop 的 skipped 浮出——report 只在包内
+	// 出现，先行的「开表」条目对挂死的导出毫无可见性，不重复记）。
+	// diagDeepBudget 不因 cpu=1 延长（30s ≥ 5s 采样 + 其余探针的 ~25s）。
+	env.board.cpuProf = startCPUProfile(env.opts)
+}
+
+// profilesStep 编排单元⑧（P-20261127-2，phase=derived）：CPU 采样无条件收尾
+// + deep 档案装配。载荷落黑板 profileEntries/profileNotes，消费方是装配段
+// （profiles/* 条目在 state/collection-report.json 之后追加）。
+type profilesStep struct{}
+
+func (profilesStep) id() string       { return "profiles" }
+func (profilesStep) kind() string     { return "profile" }
+func (profilesStep) phase() stepPhase { return phaseDerived }
+
+func (profilesStep) run(env *stepEnv) {
+	// deep pprof 档案（P-20261126-3 S3）：CPU 采样无条件收尾（补足时长窗；
+	// 即使后续门槛不收也必须 stop——采样器常开会持续吃开销，回归钉见
+	// orchestrate_test.go TestCPUProfileStopUnconditionalAfterShallowPlan），
+	// 再装 heap/block/mutex（有界预写→超限整份丢弃）与 goroutine 文本（可截断）。
+	// 只在 deep+api 档入包；CLI 形态（Runtime==nil）的 profiles 描述的是采集器
+	// 自身进程——与 goruntime 同理不采，如实 skipped。
+	var profileEntries []bundleEntry
+	profileNotes := []string{}
+	var cpuData []byte
+	var cpuBytes int64
+	var cpuSkipped string
+	var cpuWindow time.Duration
+	if cpuProf := env.board.cpuProf; cpuProf != nil {
+		cpuData, cpuBytes, cpuSkipped, cpuWindow = cpuProf.stop(env.opts.CPUProfileDuration)
+	}
+	if env.opts.Deep && env.opts.Runtime != nil {
+		if cpuProf := env.board.cpuProf; cpuProf != nil {
+			if cpuSkipped != "" {
+				env.report.Add(ProbeResult{ID: "profile:cpu", Kind: "profile", Status: string(ProbeSkipped),
+					Deep: true, Bytes: cpuBytes, Note: env.red.Line(cpuSkipped)})
+			} else {
+				env.report.Add(ProbeResult{ID: "profile:cpu", Kind: "profile", Status: string(ProbeOK),
+					Deep: true, Bytes: cpuBytes, Note: "cpu profile captured in the export window (includes the export's own CPU)"})
+				profileEntries = append(profileEntries, bundleEntry{
+					meta: Entry{
+						Name: "profiles/cpu", Status: StatusDerived, IncludedBytes: cpuBytes,
+						Reason: "deep+cpu=1 CPU profile (" + cpuWindow.Round(time.Millisecond).String() + " window, default 5s, injectable); written WHOLE or not at all; binary payload skips the text redactor — -trimpath builds embed no build-machine paths",
+					},
+					content: cpuData,
+				})
+			}
+		}
+		bin, texts := collectDeepProfiles(env.opts, env.red, env.report)
+		profileEntries = append(profileEntries, bin...)
+		profileEntries = append(profileEntries, texts...)
+		for _, p := range env.report.Probes() {
+			if p.Kind == "profile" && strings.HasPrefix(p.Note, "oversized") {
+				profileNotes = append(profileNotes, "profile "+p.ID+" skipped: "+p.Note)
+			}
+		}
+	} else if env.opts.Deep {
+		env.report.Add(ProbeResult{ID: "profile:*", Kind: "profile", Status: string(ProbeSkipped),
+			Deep: true, Note: "offline CLI collection: profiles would describe the collector process, not the service"})
+	}
+	env.board.profileEntries = profileEntries
+	env.board.profileNotes = profileNotes
 }

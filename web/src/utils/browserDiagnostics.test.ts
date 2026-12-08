@@ -1,10 +1,14 @@
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { recordWsLifecycle } from './wsLifecycle'
+import { recordTerminalEvent } from './terminalEventRing'
 import {
   DIAG_PAYLOAD_BYTE_LIMIT,
   DIAG_SERVER_ENTRY_LIMIT,
+  DIAG_SERVER_TERMINAL_EVENT_LIMIT,
+  TERMINAL_EVENTS_SCHEMA_VERSION,
   buildBrowserDiagnosticsPayload,
   buildServerClientReport,
+  buildTerminalEventsReport,
   clearBrowserDiagnostics,
   clearDiagSnapshot,
   diagEntryCount,
@@ -431,6 +435,23 @@ describe('browserDiagnostics server 作用域（P-20261126-2）', () => {
     expect(trimmed.ws).toEqual(payload.ws)
   })
 
+  it('terminalEvents 不混入 client-report 载荷（P-20261207-2 S2；P-20261207-3 起走独立 terminal-events 端点）：client-report Go 白名单零改动', () => {
+    recordTerminalEvent('lruRemount', 'sc-3faf2c1d-a1b2c3', 'snapshot=kept reconnectingLine=1')
+    recordTerminalEvent('visibilityHeal', 'sc-3faf2c1d-a1b2c3', 'skipped pendingBytes=0 geom=same')
+    const payload = buildBrowserDiagnosticsPayload()
+    expect(Array.isArray(payload.terminalEvents)).toBe(true)
+    expect(payload.terminalEvents).toHaveLength(2)
+    expect(payload.terminalEvents[0]!.kind).toBe('visibilityHeal')
+    expect(payload.terminalEvents[0]!.sessionId).not.toContain('3faf2c1d')
+    const trimmed = buildServerClientReport(payload)
+    // server 作用域白名单构造不携带 terminalEvents——评审必改①裁定口径
+    // （P-20261207-3 偏离声明）：加字段会被 DisallowUnknownFields 混版场景
+    // 400 整单拒收，终端事件改走独立端点 postTerminalEvents（失败隔离只 404
+    // 自身），client-report 白名单与 Redactor 面零改动
+    expect(trimmed).not.toHaveProperty('terminalEvents')
+    expect(JSON.stringify(trimmed)).not.toContain('lruRemount')
+  })
+
   it('downloadBrowserDiagnostics(payload)：传入载荷与下载文件同源（单次构造 B1）', () => {
     recordDiagEntry(requestEntry({ message: 'shared-snapshot' }))
     const payload = buildBrowserDiagnosticsPayload()
@@ -446,5 +467,53 @@ describe('browserDiagnostics server 作用域（P-20261126-2）', () => {
     } finally {
       clickSpy.mockRestore()
     }
+  })
+})
+
+describe('browserDiagnostics 终端事件 server 腿（P-20261207-3）', () => {
+  beforeEach(() => {
+    clearBrowserDiagnostics()
+  })
+
+  it('buildTerminalEventsReport：80 条环截最新 50、schemaVersion=1、generatedAt 与本地 Blob 同源（单次构造）', () => {
+    for (let i = 0; i < 80; i++) {
+      recordTerminalEvent('visibilityHeal', `pane-${i % 3}`, `applied backlog=${i} geom=true`)
+    }
+    const payload = buildBrowserDiagnosticsPayload()
+    expect(payload.terminalEvents).toHaveLength(80) // 本地 Blob 全量
+    const trimmed = buildTerminalEventsReport(payload)
+    expect(trimmed.schemaVersion).toBe(TERMINAL_EVENTS_SCHEMA_VERSION)
+    expect(TERMINAL_EVENTS_SCHEMA_VERSION).toBe(1)
+    expect(trimmed.generatedAt).toBe(payload.generatedAt)
+    expect(trimmed.events).toHaveLength(DIAG_SERVER_TERMINAL_EVENT_LIMIT)
+    // unshift 序=最新优先：头 50 条即最新 50（backlog=79 是最后记录的）
+    expect(trimmed.events[0]!.detail).toBe('applied backlog=79 geom=true')
+    expect(trimmed.events[49]!.detail).toBe('applied backlog=30 geom=true')
+    // 条目是浅拷贝：改裁剪版不影响本地 Blob 载荷
+    trimmed.events[0]!.detail = 'mutated'
+    expect(payload.terminalEvents[0]!.detail).toBe('applied backlog=79 geom=true')
+  })
+
+  it('共用途径：同一 payload 构造的 client-report 与 terminal-events 与本地 Blob 同源（单次构造 B1 纪律）', () => {
+    recordDiagEntry(requestEntry({ message: 'shared' }))
+    recordTerminalEvent('fitDeep', 'pane-9f27c3', 'trigger=contextMenu')
+    const payload = buildBrowserDiagnosticsPayload()
+    const clientReport = buildServerClientReport(payload)
+    const termReport = buildTerminalEventsReport(payload)
+    expect(clientReport.generatedAt).toBe(termReport.generatedAt)
+    expect(clientReport.generatedAt).toBe(payload.generatedAt)
+    // 两腿各取所需：client-report 无终端事件、terminal-events 无 entries/ws
+    expect(clientReport).not.toHaveProperty('terminalEvents')
+    expect(termReport).not.toHaveProperty('entries')
+    expect(termReport).not.toHaveProperty('ws')
+    expect(termReport.events[0]!.kind).toBe('fitDeep')
+    // sessionId 模板串原样保留（服务端不二次塌缩，pane 归因）
+    expect(termReport.events[0]!.sessionId).toBe('pane-9f27c3')
+  })
+
+  it('空环构造合法（events:[] 可 POST——服务端 normalize 允许空数组）', () => {
+    const trimmed = buildTerminalEventsReport(buildBrowserDiagnosticsPayload())
+    expect(trimmed.events).toHaveLength(0)
+    expect(Object.keys(trimmed).sort()).toEqual(['events', 'generatedAt', 'schemaVersion'])
   })
 })

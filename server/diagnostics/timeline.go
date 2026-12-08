@@ -93,3 +93,45 @@ func renderShareHealthJSON(v any) string {
 	}
 	return marshalAnyJSON(v)
 }
+
+// 三处派生注入的编排单元（P-20261127-2 derived 段）：原 Plan() 装配段内的
+// inProcessDerivedSections/runtimeDerivedSections/opts.ClientReport 三处直接
+// 调用收编为 derived 编排单元——执行位（走查面之后、装配之前）与载荷位
+// （装配段按现序装箱）分离，黑板是两者的桥。
+type inProcessDerivedStep struct{}
+
+func (inProcessDerivedStep) id() string       { return "derived-in-process" }
+func (inProcessDerivedStep) kind() string     { return "derived" }
+func (inProcessDerivedStep) phase() stepPhase { return phaseDerived }
+
+func (inProcessDerivedStep) run(env *stepEnv) {
+	// 进程内时间线（requests/stalls/goroutine 栈）：进程内存环，导出时才落盘
+	env.board.inProcessSections = inProcessDerivedSections(env.opts, env.red)
+}
+
+type runtimeDerivedStep struct{}
+
+func (runtimeDerivedStep) id() string       { return "derived-runtime" }
+func (runtimeDerivedStep) kind() string     { return "derived" }
+func (runtimeDerivedStep) phase() stepPhase { return phaseDerived }
+
+func (runtimeDerivedStep) run(env *stepEnv) {
+	// 注入面派生文件（share-health / self-probe）
+	env.board.runtimeSections = runtimeDerivedSections(env.opts)
+}
+
+type clientReportStep struct{}
+
+func (clientReportStep) id() string       { return "derived-client-report" }
+func (clientReportStep) kind() string     { return "derived" }
+func (clientReportStep) phase() stepPhase { return phaseDerived }
+
+func (clientReportStep) run(env *stepEnv) {
+	// 浏览器侧报告关联（P-20261126-2 S2）：nil = ?clientReport=1 不在场
+	// （装配段不产生条目——缺席即证据，恒注 absent 会稀释判别语义）。
+	// P-20261207-3：终端事件取证（terminalEvents）是同一族条件性注入面
+	// （同一次导出、同一条 cookie 链、前端同批双 POST）——在本单元一并
+	// 装箱，不另立 step（注册表快照/契约零扰动；两载荷三态语义逐条独立）
+	env.board.clientReport = env.opts.ClientReport
+	env.board.terminalEvents = env.opts.TerminalEvents
+}

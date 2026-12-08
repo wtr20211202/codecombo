@@ -216,6 +216,21 @@ func (b *tmuxBackend) CaptureHistory(spec SessionSpec, maxLines int) ([]byte, er
 // maxLines<=0 时历史起点取全部（-S - 即 history 起点；不传 -S 则 tmux 默认从
 // 可视区顶行起，-E -1 会得到空区间，历史重放静默失效）
 func (b *tmuxBackend) capture(spec SessionSpec, maxLines int, historyOnly bool) ([]byte, error) {
+	out, err := capturePaneFor(spec, maxLines, historyOnly)
+	if err != nil {
+		// session 可能已被外部 kill，返回空内容（让前端无感知重放失败）
+		slog.Debug("terminal: tmux capture-pane failed",
+			"name", spec.TmuxName, "err", err)
+		return nil, nil
+	}
+	return out, nil
+}
+
+// capturePaneFor capture-pane 一次性执行（错误上浮）。与 capture（失败静默回空、
+// WS 重连重放消费）的语义分叉点：直播种子（AttachReplay）必须区分「真失败」
+// 与「空输出」——备屏态/历史/可视屏三面任一失败时半截种子比空种子更有害
+// （可视屏取到而光标态失败，落位与内容不一致），失败即整体放弃、调用方回落空种子
+func capturePaneFor(spec SessionSpec, maxLines int, historyOnly bool) ([]byte, error) {
 	if spec.TmuxName == "" {
 		return nil, nil
 	}
@@ -228,14 +243,45 @@ func (b *tmuxBackend) capture(spec SessionSpec, maxLines int, historyOnly bool) 
 	if historyOnly {
 		args = append(args, "-E", "-1")
 	}
-	out, err := runTmuxFor(spec, args...)
-	if err != nil {
-		// session 可能已被外部 kill，返回空内容（让前端无感知重放失败）
-		slog.Debug("terminal: tmux capture-pane failed",
-			"name", spec.TmuxName, "err", err)
-		return nil, nil
+	return runTmuxFor(spec, args...)
+}
+
+// AttachReplay 合成 attach 链语义的直播种子（P-20261207-1）：备屏态与光标位经
+// display-message 单命令取齐，历史区/可视屏经 capture-pane 分取，按
+// ComposeAttachSeed 形态合成标准 VT 字节——语义对齐产品内 attach 重连链
+// （CaptureHistory + RedrawClient），修复直播访客首屏「楼梯错位」。
+// 任一取数面失败即整体报错（调用方回落空种子=现状不劣化，重连重播种自愈）。
+// display-message 与 capture-pane 两次 exec 之间的竞窗（种子时刻与 tap 注册
+// 时刻画面可能相差一帧）与既有 capture→tap 注册窗口同类，MVP 可接受
+func (b *tmuxBackend) AttachReplay(spec SessionSpec, maxLines int) ([]byte, error) {
+	if spec.TmuxName == "" {
+		return nil, ErrAttachReplayUnsupported
 	}
-	return out, nil
+	altOn, cx, cy, err := paneAttachState(spec)
+	if err != nil {
+		return nil, err
+	}
+	history, err := capturePaneFor(spec, maxLines, true)
+	if err != nil {
+		return nil, err
+	}
+	// 可视屏：无 -S 即可视区（tmux 默认从可视区顶行起到末行，恒整 pane 高度）
+	visible, err := capturePaneFor(spec, 0, false)
+	if err != nil {
+		return nil, err
+	}
+	return ComposeAttachSeed(history, maxLines, visible, altOn, cx, cy), nil
+}
+
+// paneAttachState 备屏态与光标位单命令取齐：display-message -p 输出
+// "#{alternate_on} #{cursor_x} #{cursor_y}"（tmux 稳定格式串，0 基光标）
+func paneAttachState(spec SessionSpec) (altOn bool, cx, cy int, err error) {
+	out, err := runTmuxFor(spec, "display-message", "-p", "-t", spec.TmuxName,
+		"#{alternate_on} #{cursor_x} #{cursor_y}")
+	if err != nil {
+		return false, 0, 0, fmt.Errorf("tmux display-message: %w", err)
+	}
+	return parsePaneAttachState(out)
 }
 
 // RedrawClient 强制重绘 attach 在该 session 上的客户端可视屏

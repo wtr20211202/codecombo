@@ -245,11 +245,20 @@ const hashScanLimit = 5000
 //     扫描合并——扫描走 execGitProbe（失败不广播：探测性质，内容结果照常返回），
 //     合并后按 author date 重排（GetLog 依赖 git log 的 commit-time 序，
 //     rebase/amend 场景两序有偏差，属已知限制）
-func SearchLog(repoPath string, query string, limit int) ([]model.Commit, error) {
+//
+// branch 可选（P-20261130-1）：非空按该分支收窄（rev 单元素 argv，origin/x
+// 斜杠分支与 GetLog 同参数面），空走 --all 全分支（向后兼容：不传=历史行为）。
+// hash 片段扫描链随 branch 同步收窄，防止跨分支 hash 误入分支模式结果
+func SearchLog(repoPath string, query string, limit int, branch string) ([]model.Commit, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	args := []string{"log", "-z", "--format=" + logFormat, "--all", "-i", "--fixed-strings", "--grep", query, "-n", fmt.Sprintf("%d", limit)}
+	args := []string{"log", "-z", "--format=" + logFormat, "-i", "--fixed-strings", "--grep", query, "-n", fmt.Sprintf("%d", limit)}
+	if branch != "" {
+		args = append(args, branch)
+	} else {
+		args = append(args, "--all")
+	}
 
 	output, err := execGit(repoPath, args...)
 	if err != nil {
@@ -265,8 +274,14 @@ func SearchLog(repoPath string, query string, limit int) ([]model.Commit, error)
 		seen[strings.ToLower(c.Hash)] = struct{}{}
 	}
 	// 扫描侧独立收集（上限只约束扫描侧）：内容命中饱和时 hash 命中仍参与
-	// 合并竞争，而非扫描后整体丢弃
-	scan, err := execGitProbe(repoPath, "log", "-z", "--format="+logFormat, "--all", "-n", fmt.Sprintf("%d", hashScanLimit))
+	// 合并竞争，而非扫描后整体丢弃；--all/branch 口径与内容侧一致
+	scanArgs := []string{"log", "-z", "--format=" + logFormat, "-n", fmt.Sprintf("%d", hashScanLimit)}
+	if branch != "" {
+		scanArgs = append(scanArgs, branch)
+	} else {
+		scanArgs = append(scanArgs, "--all")
+	}
+	scan, err := execGitProbe(repoPath, scanArgs...)
 	if err != nil {
 		return commits, nil
 	}

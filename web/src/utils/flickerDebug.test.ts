@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearTerminalEvents,
+  recordTerminalEvent,
+} from './terminalEventRing'
+import {
   FLICKER_LOG_CAP,
   FLICKER_LOG_PREFIX,
   FLICKER_WATCH_SELECTORS,
   formatFlickerEnv,
   formatFlickerEvent,
+  formatFlickerTerminalCounts,
   parseTransitionPhase,
   readWebGLRenderer,
   sampleFlickerStyle,
@@ -106,6 +111,38 @@ describe('环境快照（P-20261125-2 S3）', () => {
   it('env 行格式稳定（低特效状态/渲染器/帧间隔三段）', () => {
     expect(formatFlickerEnv({ lowFx: '1', webglRenderer: 'SwiftShader', rafP50: 16.7, rafP95: 33.3 }))
       .toBe(`${FLICKER_LOG_PREFIX} env low-fx=1 webgl=SwiftShader raf-p50=16.7ms raf-p95=33.3ms`)
+  })
+})
+
+describe('终端段计数行（P-20261207-2 S2）', () => {
+  beforeEach(() => clearTerminalEvents())
+  afterEach(() => clearTerminalEvents())
+
+  it('terminal 行格式稳定：各 kind 计数 + visibilityHealSkip 单列', () => {
+    recordTerminalEvent('visibilityHeal', 's1', 'applied pendingBytes=0 geom=same')
+    recordTerminalEvent('visibilityHeal', 's1', 'skipped pendingBytes=0 geom=same')
+    recordTerminalEvent('lruRemount', 's1', 'snapshot=kept reconnectingLine=1')
+    recordTerminalEvent('stormHeal', 's1', 'dropped=3')
+    expect(formatFlickerTerminalCounts()).toBe(
+      `${FLICKER_LOG_PREFIX} terminal lruRemount=1 visibilityHeal=2 visibilityHealSkip=1 fitDeep=0 stormHeal=1 redrawCall=0 webglContextLoss=0 connectingOn=0 connectingOff=0`,
+    )
+  })
+
+  it('启动即打一行基线；__scFlickerDump 导出带终端段尾行', async () => {
+    recordTerminalEvent('redrawCall', 's1')
+    startFlickerDebug()
+    // eslint-disable-next-line no-console -- 断言对象即 console mock 调用清单（既有取流断言同款）
+    const lines = vi.mocked(console.log).mock.calls.map(c => String(c[0]))
+    expect(lines.some(l => l.startsWith(`${FLICKER_LOG_PREFIX} terminal `) && l.includes('redrawCall=1'))).toBe(true)
+    const el = document.createElement('div')
+    el.className = 'lock-overlay'
+    document.body.appendChild(el)
+    await flush()
+    el.remove()
+    const dump = (window as unknown as { __scFlickerDump: () => string }).__scFlickerDump()
+    const lastLine = dump.split('\n').at(-1)!
+    expect(lastLine.startsWith(`${FLICKER_LOG_PREFIX} terminal `)).toBe(true)
+    expect(lastLine).toContain('lruRemount=0')
   })
 })
 

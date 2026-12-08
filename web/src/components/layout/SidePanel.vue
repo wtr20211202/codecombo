@@ -46,9 +46,18 @@ const fileTreeRef = ref<InstanceType<typeof FileTreeView> | null>(null)
 
 defineExpose({ fileTreeRef })
 
-// 拖拽调整左侧面板宽度（内置在组件内部）
+// 拖拽调整左侧面板宽度（内置在组件内部）。Pointer Events + 指针捕获
+// （P-20261204-2，自 mouse 事件族迁移——行为等价超集）：mouse 族在窗外释放/
+// 快速拖动/触屏手势接管时丢 move/up 必粘滞（resizingSide 光标与 userSelect
+// 残留，全页无法选文本），capture + pointercancel + window blur 三路兜底统一
+// teardown；capture 后事件仍沿祖先链冒泡至 document，监听挂点保持 document 级
+// 不改绑把手元素（对 capture 中途丢失也更健壮）。钳制边界经 atClampEdge 渲染
+// not-allowed 光标（消除「零位移零反馈」的拖不动错觉）
+const SIDE_MIN = 180
+const SIDE_MAX = 500
 const resizingSide = ref(false)
-function startSideResize(e: MouseEvent) {
+const atClampEdge = ref<'none' | 'min' | 'max'>('none')
+function startSideResize(e: PointerEvent) {
   // 布局锁定（P-20261003-180）：拖拽类交互统一短路，点击/键盘不受影响
   if (useLayoutLockStore().interceptDrag(e)) return
   e.preventDefault()
@@ -56,27 +65,50 @@ function startSideResize(e: MouseEvent) {
   const root = document.querySelector('.ide-root')
   if (root) root.classList.add('resizing')
   // 拖宽侧栏后指针会落到文件树条目（draggable）上，浏览器会发起原生 HTML5
-  // 拖拽劫持鼠标（mousemove/up 停发）导致拖宽卡死——拖拽期间统一抑制
+  // 拖拽劫持鼠标（move/up 停发）导致拖宽卡死——拖拽期间统一抑制
   const suppressDrag = (ev: Event) => ev.preventDefault()
   document.addEventListener('dragstart', suppressDrag, true)
   document.body.style.userSelect = 'none'
   const startX = e.clientX
   const startWidth = props.sidePanelWidth
-  function onMove(ev: MouseEvent) {
+  // 指针捕获（失败不阻断：pointerId 失活抛 NotFoundError、环境缺 API 抛
+  // TypeError——document 级监听仍兜底）；blur 兜底路径没有 pointerup，捕获
+  // 不隐式释放，残留会把后续指针事件重定向到把手，teardown 显式释放
+  const handle = e.currentTarget as Element | null
+  let captured: { el: Element; pointerId: number } | null = null
+  try {
+    if (handle) {
+      handle.setPointerCapture(e.pointerId)
+      captured = { el: handle, pointerId: e.pointerId }
+    }
+  } catch { /* silent-by-design: 捕获不可用时靠 document 级监听兜底，拖拽不受影响 */ }
+  function onMove(ev: PointerEvent) {
     if (!resizingSide.value) return
-    const delta = ev.clientX - startX
-    emit('update:sidePanelWidth', Math.max(180, Math.min(500, startWidth + delta)))
+    const raw = startWidth + (ev.clientX - startX)
+    atClampEdge.value = raw < SIDE_MIN ? 'min' : raw > SIDE_MAX ? 'max' : 'none'
+    emit('update:sidePanelWidth', Math.max(SIDE_MIN, Math.min(SIDE_MAX, raw)))
   }
+  // pointerup / pointercancel（触屏手势接管）/ window blur（Alt-Tab）统一
+  // 收口：三条路径都绝不再残留拖拽态（幂等——重复触发各步均为无害空操作）
   function onUp() {
     resizingSide.value = false
+    atClampEdge.value = 'none'
     if (root) root.classList.remove('resizing')
     document.removeEventListener('dragstart', suppressDrag, true)
     document.body.style.userSelect = ''
-    document.removeEventListener('mousemove', onMove)
-    document.removeEventListener('mouseup', onUp)
+    if (captured) {
+      try { captured.el.releasePointerCapture(captured.pointerId) } catch { /* 已隐式释放/pointerId 失活——忽略 */ }
+      captured = null
+    }
+    document.removeEventListener('pointermove', onMove)
+    document.removeEventListener('pointerup', onUp)
+    document.removeEventListener('pointercancel', onUp)
+    window.removeEventListener('blur', onUp)
   }
-  document.addEventListener('mousemove', onMove)
-  document.addEventListener('mouseup', onUp)
+  document.addEventListener('pointermove', onMove)
+  document.addEventListener('pointerup', onUp)
+  document.addEventListener('pointercancel', onUp)
+  window.addEventListener('blur', onUp)
 }
 </script>
 
@@ -147,8 +179,8 @@ function startSideResize(e: MouseEvent) {
   <div
     v-show="showSidePanel"
     class="ide-side-resizer"
-    :class="{ 'is-resizing': resizingSide }"
-    @mousedown="startSideResize"
+    :class="{ 'is-resizing': resizingSide, 'at-clamp-edge': atClampEdge !== 'none' }"
+    @pointerdown="startSideResize"
   />
 </template>
 
@@ -180,23 +212,31 @@ function startSideResize(e: MouseEvent) {
 .side-mask-leave-to { opacity: 0; }
 
 /* 侧栏宽度拖拽把手：命中区 8px + 常显竖向握把纹（纯透明把手等于不存在），
-   悬停/拖拽中握把与底色高亮 */
+   悬停/拖拽中握把与底色高亮。命中区内收贴面板侧（P-20261204-2 S2③，与
+   SidebarResizer 族的 P-20261111-7 几何镜像：margin-left:-8px 右溢 0）——
+   旧实现整带落在分界线主区侧 [线, 线+8]、握把纹悬在 ≈线+4，对准分界线抓取
+   常落空；内收后带为 [线-8, 线]，点分界线即命中，主区侧零重叠（不重演
+   P-20261111-7 的选区截胡）。吃的是 .tree-item 12px 内边距不触文本。 */
 .ide-side-resizer {
   width: 8px;
+  margin-left: -8px;
   cursor: col-resize;
   background: transparent;
   flex-shrink: 0;
   position: relative;
   transition: background var(--motion-base);
+  /* 触屏手势接管防御（P-20261204-2）：竖向把手落 pointerdown 后浏览器可能
+     判定滚动/长按手势发起 pointercancel——把手带内手势归拖拽 */
+  touch-action: none;
 }
 .ide-side-resizer::after {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  /* 握把纹贴命中区右缘 = 侧栏分界线（内收后盒中线已不落在分界线上） */
+  right: 0;
   width: 2px;
-  transform: translateX(-50%);
   border-radius: 1px;
   background: var(--border-default);
   opacity: 0.6;
@@ -205,6 +245,12 @@ function startSideResize(e: MouseEvent) {
 .ide-side-resizer:hover,
 .ide-side-resizer.is-resizing {
   background: color-mix(in srgb, var(--accent-blue) 14%, transparent);
+}
+/* 钳制边界反馈（P-20261204-2 S2①）：请求宽已越 180/500 且拖动方向同侧——
+   not-allowed 取代 col-resize（capture 中光标随捕获元素），消除「零位移
+   零反馈」的拖不动错觉 */
+.ide-side-resizer.at-clamp-edge {
+  cursor: not-allowed;
 }
 .ide-side-resizer:hover::after,
 .ide-side-resizer.is-resizing::after {

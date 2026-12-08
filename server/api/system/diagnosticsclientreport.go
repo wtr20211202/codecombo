@@ -46,6 +46,13 @@ import (
 //     absent（fail-closed），导出照常 200；
 //   - 报告纯内存（不落盘、不进日志），TTL 5min、单 session ≤4 份、全局 ≤8 份
 //     （防多标签×反复点击放大），重启即清。
+//
+// 会话窗 sid 铸造语义（P-20261207-3 评审必改①，两端点共用）：入站携带未过期
+// sc_diag_session 时复用该 sid 记账，不重铸不重设 Set-Cookie；仅无 cookie 或
+// 窗口已死时新铸（reuseDiagSessionID）——同批双 POST（本端点 → terminal-events
+// 前端串行发）不因后发 Set-Cookie 覆盖打回另一端点的导出关联。
+// 本文件同时承载双载荷会话环（storeDiagRecord/lookupDiagRecord）：terminal-events
+// 端点的实现见 diagnosticsterminalevents.go（P-20261207-3 承接案）。
 
 const (
 	// DiagSessionCookieName 浏览器报告会话 cookie（与 sc_lock_token 同属性族：
@@ -226,7 +233,12 @@ func (r *ServerClientReport) normalize(receivedAt time.Time) error {
 type diagClientReportRecord struct {
 	sessionID  string
 	receivedAt time.Time
-	report     ServerClientReport
+	// 双载荷记录（P-20261207-3）：client-report 与 terminal-events 两个端点
+	// 共用同一环/同一封顶/同一 TTL（「同一内存会话窗」字面成立）——每个
+	// POST 落一条记录、只填其一，同 sid 同批双 POST 占两份配额（单 session
+	// ≤4 份足够两轮导出），lookup 按载荷类型各取最近一份
+	report         *ServerClientReport
+	terminalEvents *ServerTerminalEventsReport
 }
 
 // diagClientReportStore 全局单环： newest 追加在最右，超界淘汰最左。单环同时
@@ -249,8 +261,26 @@ func diagClientReportSweepLocked(now time.Time) {
 
 // storeClientReport 落一份报告（并发安全）：返回 (entries, bytes) 供审计记账
 func storeClientReport(sessionID string, rep ServerClientReport, receivedAt time.Time) (int, int) {
-	entries := len(rep.Entries)
-	raw, _ := json.Marshal(rep)
+	return storeDiagRecord(sessionID, receivedAt, &rep, nil)
+}
+
+// storeTerminalEvents 落一份终端事件取证（P-20261207-3，与 client-report 同环）
+func storeTerminalEvents(sessionID string, rep ServerTerminalEventsReport, receivedAt time.Time) (int, int) {
+	return storeDiagRecord(sessionID, receivedAt, nil, &rep)
+}
+
+// storeDiagRecord 双载荷入环的收敛点：封顶/TTL/sweep 逻辑一处实现（两端点
+// 行为漂移零容忍），返回 (entries, bytes) 供审计记账
+func storeDiagRecord(sessionID string, receivedAt time.Time, report *ServerClientReport, events *ServerTerminalEventsReport) (int, int) {
+	var entries int
+	var raw []byte
+	if report != nil {
+		entries = len(report.Entries)
+		raw, _ = json.Marshal(report)
+	} else {
+		entries = len(events.Events)
+		raw, _ = json.Marshal(events)
+	}
 	diagClientReportStore.mu.Lock()
 	defer diagClientReportStore.mu.Unlock()
 	diagClientReportSweepLocked(receivedAt)
@@ -271,9 +301,10 @@ func storeClientReport(sessionID string, rep ServerClientReport, receivedAt time
 		}
 	}
 	diagClientReportStore.ring = append(diagClientReportStore.ring, &diagClientReportRecord{
-		sessionID:  sessionID,
-		receivedAt: receivedAt,
-		report:     rep,
+		sessionID:      sessionID,
+		receivedAt:     receivedAt,
+		report:         report,
+		terminalEvents: events,
 	})
 	// 全局 ≤8：整体超界淘汰最旧（含已过期未 sweep 的残留）
 	for len(diagClientReportStore.ring) > diagClientReportMaxTotal {
@@ -282,19 +313,70 @@ func storeClientReport(sessionID string, rep ServerClientReport, receivedAt time
 	return entries, len(raw)
 }
 
-// lookupClientReport 该 session 窗口内最近一份（无/过期 → nil）
-func lookupClientReport(sessionID string, now time.Time) *ServerClientReport {
+// lookupDiagRecord 该 sid 窗口内最近一份满足 pick 的记录（无/过期 → nil）
+func lookupDiagRecord(sessionID string, now time.Time, pick func(*diagClientReportRecord) bool) *diagClientReportRecord {
 	diagClientReportStore.mu.Lock()
 	defer diagClientReportStore.mu.Unlock()
 	diagClientReportSweepLocked(now)
 	for i := len(diagClientReportStore.ring) - 1; i >= 0; i-- {
 		rec := diagClientReportStore.ring[i]
-		if rec.sessionID == sessionID {
-			rep := rec.report
-			return &rep
+		if rec.sessionID == sessionID && pick(rec) {
+			return rec
 		}
 	}
 	return nil
+}
+
+// lookupClientReport 该 session 窗口内最近一份报告（无/过期 → nil）
+func lookupClientReport(sessionID string, now time.Time) *ServerClientReport {
+	rec := lookupDiagRecord(sessionID, now, func(r *diagClientReportRecord) bool { return r.report != nil })
+	if rec == nil {
+		return nil
+	}
+	rep := *rec.report
+	return &rep
+}
+
+// lookupTerminalEvents 该 session 窗口内最近一份终端事件取证（P-20261207-3）
+func lookupTerminalEvents(sessionID string, now time.Time) *ServerTerminalEventsReport {
+	rec := lookupDiagRecord(sessionID, now, func(r *diagClientReportRecord) bool { return r.terminalEvents != nil })
+	if rec == nil {
+		return nil
+	}
+	rep := *rec.terminalEvents
+	return &rep
+}
+
+// diagSessionWindowAlive sid 复用判定：会话窗内该 sid 有任一类型未过期记录
+// （sweep 后仍存活）。重启/过期/从未 POST 过 → false
+func diagSessionWindowAlive(sessionID string, now time.Time) bool {
+	diagClientReportStore.mu.Lock()
+	defer diagClientReportStore.mu.Unlock()
+	diagClientReportSweepLocked(now)
+	for _, rec := range diagClientReportStore.ring {
+		if rec.sessionID == sessionID {
+			return true
+		}
+	}
+	return false
+}
+
+// reuseDiagSessionID sid 铸造语义（P-20261207-3 评审必改①钉死）：入站携带
+// 未过期 sc_diag_session 时复用该 sid 记账，不重铸不重设 Set-Cookie；仅无
+// cookie 或窗口已死时返回 false 由调用方新铸。同批双 POST（client-report →
+// terminal-events 前端串行发）第二个请求携带首个响应种的 cookie——两份载荷
+// 记账在同一 sid 名下，后发 Set-Cookie 覆盖不再打回另一端点的导出关联。
+// 未过期判定按窗内存活（diagSessionWindowAlive）：持过期 cookie 等于无 cookie
+func reuseDiagSessionID(c *gin.Context, now time.Time) (string, bool) {
+	raw, err := c.Cookie(DiagSessionCookieName)
+	if err != nil {
+		return "", false
+	}
+	sid := strings.TrimSpace(raw)
+	if sid == "" || !diagSessionWindowAlive(sid, now) {
+		return "", false
+	}
+	return sid, true
 }
 
 // resetClientReportStore 测试复位（进程级全局态，用例间隔离）
@@ -366,13 +448,20 @@ func PostDiagnosticsClientReport(c *gin.Context) {
 	}
 	// serverObservedHost 只由服务端回填（浏览器自报 host 不收不信）
 	rep.Page.ServerObservedHost = c.Request.Host
-	sid, err := newDiagSessionID()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"err": "internal", "msg": "session id unavailable"})
-		return
+	// sid 铸造语义（P-20261207-3 评审必改①）：入站有未过期 cookie 复用不重铸
+	// 不重设，仅无 cookie/窗口已死时新铸——同批双 POST 不因后发 Set-Cookie
+	// 覆盖打回另一端点的关联（原实现每次 POST 无条件重铸，P-2b 交付行为缺陷）
+	sid, reuse := reuseDiagSessionID(c, receivedAt)
+	if !reuse {
+		var err error
+		sid, err = newDiagSessionID()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"err": "internal", "msg": "session id unavailable"})
+			return
+		}
+		setDiagSessionCookie(c, sid)
 	}
 	entries, bytes := storeClientReport(sid, rep, receivedAt)
-	setDiagSessionCookie(c, sid)
 	// 审计只记 size/entries/result（报告内容绝不入账——不落盘不进日志的
 	// 内存态红线）
 	middleware.AuditAppend(c, store.AuditEvent{

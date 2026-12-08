@@ -594,3 +594,21 @@ func humanBytes(n uint64) string {
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
+
+// platformStep 编排单元③（P-20261127-2）：平台基线+深度采样。载荷落黑板
+// platform（含 Disk 水位与 journal 样本源），消费方是⑤存储走查/④TLS 摘要/
+// 装配段 platform.txt。
+type platformStep struct{}
+
+func (platformStep) id() string       { return "platform" }
+func (platformStep) kind() string     { return "command" }
+func (platformStep) phase() stepPhase { return phaseMain }
+
+func (platformStep) run(env *stepEnv) {
+	// 含 3s/命令 超时；整包预算靠 ctx（collectPlatform 内部逐命令记账）
+	env.board.platform = collectPlatform(env.ctx, runtimeGOOS(), env.opts.DataDir, env.red, env.opts.Now, env.opts.Deadline, env.report)
+	env.notes = append(env.notes, env.board.platform.Notes...)
+	if env.budgetReached() {
+		env.notef("platform probe cut short: bundle budget exhausted")
+	}
+}

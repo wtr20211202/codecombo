@@ -37,7 +37,7 @@ const emit = defineEmits<{
 // 宿主宽度 v-model：composable 直接写此 ref（读盘/拖拽/微调/复位全部落在这里）
 const width = defineModel<number>({ required: true })
 
-const { resizing, load, onResizeDown, nudge, resetToDefault, dispose } = useSidebarWidth({
+const { resizing, atClampEdge, load, onResizeDown, nudge, resetToDefault, dispose } = useSidebarWidth({
   width,
   // min/max/defaultWidth 按静态配置捕获（接入面都是常量钳制）；动态钳制非本组件场景
   storageKey: props.storageKey,
@@ -78,7 +78,7 @@ function onKeydown(e: KeyboardEvent) {
 <template>
   <div
     class="sidebar-resizer"
-    :class="{ 'is-resizing': resizing }"
+    :class="{ 'is-resizing': resizing, 'at-clamp-edge': atClampEdge !== 'none' }"
     role="slider"
     aria-orientation="horizontal"
     :aria-valuemin="min"
@@ -108,6 +108,15 @@ function onKeydown(e: KeyboardEvent) {
   flex-shrink: 0;
   position: relative;
   transition: background var(--motion-base);
+  /* 触屏手势接管防御（P-20261204-2）：竖向把手落 pointerdown 后浏览器可能
+     判定滚动/长按手势发起 pointercancel——把手带内手势归拖拽（与悬浮球/
+     ApprovalModeBadge 同惯例） */
+  touch-action: none;
+}
+/* 钳制边界反馈（P-20261204-2 S2①）：请求宽已越 min/max 且拖动方向同侧——
+   not-allowed 取代 col-resize，消除「零位移零反馈」的拖不动错觉 */
+.sidebar-resizer.at-clamp-edge {
+  cursor: not-allowed;
 }
 .sidebar-resizer::after {
   content: '';

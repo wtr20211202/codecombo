@@ -242,10 +242,11 @@ test.describe('诊断包导出 API 形状（真实例）', () => {
 })
 
 test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
-  test('点「导出诊断包」→ 先 probe 取体量 + 恒先自动 POST 浏览器快照 → 直链携带 clientReport=1 + 体量提示可见', async ({ page }) => {
+  test('点「导出诊断包」→ 先 probe 取体量 + 同批双 POST（快照+终端事件）→ 直链携带 clientReport=1&terminalEvents=1 + 体量提示可见', async ({ page }) => {
     test.setTimeout(120_000)
     const probeCalls: string[] = []
     const postBodies: Array<Record<string, unknown>> = []
+    const termBodies: Array<Record<string, unknown>> = []
     // 下载导航在 Chromium 里由浏览器网络栈发起，page.route 不保证拦得到
     // （实测：直链请求直接打到真实例，suggestedFilename 带服务端时间戳）——
     // 这里改在 DOM 层截获程序化锚点点击：断言「先 probe/POST、再发起同源直链」的
@@ -277,11 +278,17 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
       postBodies.push(route.request().postDataJSON() as Record<string, unknown>)
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
     })
+    // 终端事件取证腿（P-20261207-3）：同批双 POST 的第二腿（串行于快照腿之后，
+    // 复用其会话 cookie），成功才带 terminalEvents=1
+    await page.route('**/api/system/diagnostics/terminal-events', (route) => {
+      termBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+    })
 
     const section = await openServerLogs(page)
     await section.locator('[data-testid="svclog-diag"]').click()
 
-    // 先 probe（体量预览），再自动 POST 浏览器快照，最后触发下载直链
+    // 先 probe（体量预览），再同批双 POST，最后触发下载直链
     await expect.poll(() => probeCalls.length).toBeGreaterThan(0)
     expect(probeCalls[0]).toContain('probe=1')
     // 锚点点击发生在 probe+POST 都回来之后（axios 解包 → triggerDirectDownload）：
@@ -294,15 +301,23 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
     // 直链形态：同源导出端点 + days 参数，不带 probe（probe 只用于预览）；
     // P-20261127-1：点 B 恒先自动 POST 浏览器快照（handler await POST 成功后才
     // 触发直链），直链携带 clientReport=1——服务端按会话窗把快照作
-    // state/browser.json 派生条目入包（zip 面语义由 Go 单测守，此处不真实下载）
+    // state/browser.json 派生条目入包（zip 面语义由 Go 单测守，此处不真实下载）；
+    // P-20261207-3：终端事件腿同理携带 terminalEvents=1
     expect(clicks[0].href).toContain('/api/system/diagnostics/export')
     expect(clicks[0].href).toContain('days=3')
     expect(clicks[0].href).not.toContain('probe')
     expect(clicks[0].href).toContain('clientReport=1')
-    // 先 POST 后直链的时序由 handler 结构保证（await POST → click），POST 已落账
+    expect(clicks[0].href).toContain('terminalEvents=1')
+    // 先 POST 后直链的时序由 handler 结构保证（await POST → click），POST 已落账；
+    // 双腿串行：终端事件腿在快照腿之后（复用其种下的会话 cookie，服务端同 sid）
     expect(postBodies.length).toBe(1)
+    expect(termBodies.length).toBe(1)
     // POST 体是 server 作用域裁剪版（与按钮 A 同一上传通道/形状）
     expect(postBodies[0]).not.toHaveProperty('resource')
+    // 终端事件腿体形状：schemaVersion=1 + events ≤50（环 80 条全量只走本地 Blob）
+    expect(termBodies[0]).toHaveProperty('schemaVersion', 1)
+    expect(Array.isArray(termBodies[0]!.events)).toBe(true)
+    expect((termBodies[0]!.events as unknown[]).length).toBeLessThanOrEqual(50)
     // 锚点 download 兜底名（服务端 Content-Disposition 是保存名权威，这里只
     // 守兜底名不变，别让重构把它改成 undefined）
     expect(clicks[0].download).toBe('codecombo-diagnostics.zip')
@@ -322,6 +337,8 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
     expect(probeCalls[1]).toMatch(/[?&]deep=(1|true)(&|$)/)
     // 第二次点击恒再发一份新快照（环实时变、最新最有价值；服务端 ≤4 份滚动兜底）
     await expect.poll(() => postBodies.length, { timeout: 10_000 }).toBe(2)
+    // 终端事件腿同样每击必发（同批第二腿）
+    await expect.poll(() => termBodies.length, { timeout: 10_000 }).toBe(2)
     await expect.poll(async () => page.evaluate(() =>
       (window as unknown as { __diagClicks: { href: string; download: string }[] }).__diagClicks.length),
     { timeout: 10_000 }).toBe(2)
@@ -329,6 +346,7 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
       (window as unknown as { __diagClicks: { href: string; download: string }[] }).__diagClicks)
     expect(deepClicks[1].href).toContain('deep=1')
     expect(deepClicks[1].href).toContain('clientReport=1')
+    expect(deepClicks[1].href).toContain('terminalEvents=1')
   })
 })
 
@@ -342,12 +360,90 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
  * 不阻断。脱敏/白名单/环上限由 vitest 覆盖（web/src/utils/browserDiagnostics.test.ts），
  * 此处守集成契约：下载文件名形态、JSON 顶层 schema、POST 体形状、携带参数。
  */
+test.describe('自动快照状态行与附带参数（P-20261127-6）', () => {
+  test('API：auto-snapshots 清单形状齐备（enabled/intervalMin/count/corrupt/items/latest/latestReason）', async ({ request }) => {
+    const res = await request.get(`${API_BASE}/api/system/diagnostics/auto-snapshots`)
+    expect(res.status()).toBe(200)
+    const data = ((await res.json()) as {
+      data?: {
+        dir: string
+        enabled: boolean
+        intervalMin: number
+        count: number
+        totalBytes: number
+        corrupt: number
+        items: { file: string; generatedAt: string; trigger: string; bytes: number }[]
+        latest?: { file: string }
+        latestReason?: string
+      }
+    }).data
+    expect(data).toBeTruthy()
+    expect(data!.dir).toBe('$DATA_DIR/diagnostics/auto')
+    expect(data!.enabled).toBe(true) // worktree 实例起服务即拉起快照器
+    expect(data!.intervalMin).toBeGreaterThan(0) // 缺省开（360=6h）
+    expect(Array.isArray(data!.items)).toBe(true)
+    if (data!.count === 0) {
+      // 缺席即证据：无存档时必须给出缘由
+      expect(data!.latestReason).toBeTruthy()
+    } else {
+      expect(data!.latest!.file).toBe(data!.items[0]!.file)
+    }
+  })
+
+  test('UI：状态行渲染「尚无存档/最近时刻」读数；损坏计数 chip 仅在 corrupt>0 时出现', async ({ page }) => {
+    await openServerLogs(page)
+    const section = page.locator('[data-testid="svclog"]')
+    const state = section.locator('[data-testid="svclog-autosnap-state"]')
+    await expect(state).toBeVisible({ timeout: 5000 })
+    const text = await state.textContent()
+    // 真实例：快照器默认开——读数必为「尚无存档」或「最近 …」两种形态之一
+    expect(text).toMatch(/自动快照：/)
+    // corrupt=0 时损坏 chip 不渲染
+    await expect(section.locator('[data-testid="svclog-autosnap-corrupt"]')).toHaveCount(0)
+  })
+
+  test('导出直链缺省不带 autoSnapshot 参数（附带缺省开）——关是用户显式意图，UI 恒不带参数', async ({ page }) => {
+    test.setTimeout(120_000)
+    await page.addInitScript(() => {
+      const w = window as unknown as { __diagClicks: { href: string }[] }
+      w.__diagClicks = []
+      const orig = HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+        if (this.download) {
+          const w = window as unknown as { __diagClicks: { href: string }[] }
+          w.__diagClicks.push({ href: this.href })
+          return
+        }
+        return orig.call(this)
+      }
+    })
+    const section = await openServerLogs(page)
+    await section.locator('[data-testid="svclog-diag"]').click()
+    await expect.poll(async () => page.evaluate(() =>
+      (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks.length),
+    { timeout: 15_000 }).toBeGreaterThan(0)
+    const clicks = await page.evaluate(() =>
+      (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks)
+    // 附带缺省开：前端不显式带 autoSnapshot=0（关是用户显式意图，UI 无开关入口）
+    for (const c of clicks) {
+      expect(c.href).not.toContain('autoSnapshot=0')
+    }
+  })
+})
+
 test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 + 附带上传）', () => {
   test('点「导出浏览器诊断」→ 本地 JSON 下载 + 异步 POST；点「导出诊断包」恒再发新快照 → 直链携带 clientReport=1', async ({ page }) => {
     test.setTimeout(120_000)
     const postBodies: Array<Record<string, unknown>> = []
     await page.route('**/api/system/diagnostics/client-report', (route) => {
       postBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+      return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+    })
+    // 终端事件腿（P-20261207-3）同样拦下（mock 响应无 Set-Cookie，服务端会话窗
+    // 不被测试流量占位；断言见「导出诊断包」点击后的直链参数）
+    let termPosted = 0
+    await page.route('**/api/system/diagnostics/terminal-events', (route) => {
+      termPosted++
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
     })
     await page.route('**/api/system/logs/dates', (route) =>
@@ -387,6 +483,7 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
       page?: { protocol?: string; timezone?: string; tzOffsetMinutes?: number; visibility?: string; userAgent?: string }
       entries?: unknown[]
       ws?: unknown[]
+      terminalEvents?: Array<{ kind?: string; sessionId?: string; detail?: string }>
       resource?: unknown[]
       truncated?: boolean
     }
@@ -398,6 +495,15 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
     expect(Array.isArray(payload.entries)).toBe(true)
     expect(Array.isArray(payload.ws)).toBe(true)
     expect(Array.isArray(payload.resource)).toBe(true)
+    // 终端事件节（P-20261207-2 S2）：本地 Blob 导出必须携带 pane 级终端事件环；
+    // 会话 id 模板化（长 hex 段不出原文）、无终端内容字节
+    expect(Array.isArray(payload.terminalEvents)).toBe(true)
+    for (const te of payload.terminalEvents ?? []) {
+      expect(typeof te.kind).toBe('string')
+      expect(typeof te.sessionId).toBe('string')
+      expect(te.sessionId!.length).toBeLessThanOrEqual(64)
+      expect(raw).not.toMatch(/PSC:\\\\|Windows PowerShell/)
+    }
     expect(typeof payload.truncated).toBe('boolean')
     // 无 console[]（不包装 console）、无请求/响应体与请求头字段
     expect(payload).not.toHaveProperty('console')
@@ -413,6 +519,8 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
     expect(Array.isArray(posted.ws)).toBe(true)
     expect(posted).not.toHaveProperty('resource')
     expect(posted).not.toHaveProperty('truncated')
+    // terminalEvents 不出浏览器（P-20261207-2 S2）：client-report Go typed 白名单不加字段
+    expect(posted).not.toHaveProperty('terminalEvents')
     const postedPage = posted.page as Record<string, unknown> | undefined
     expect(postedPage).toBeTruthy()
     expect(postedPage).not.toHaveProperty('userAgent')
@@ -420,9 +528,11 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
     expect(postedPage).not.toHaveProperty('serverObservedHost') // 只由服务端回填
 
     // P-20261127-1：点「导出诊断包」恒先自动 POST 一份**新**快照（不读「点过
-    // A 没有」的前端窗口），成功才带 clientReport=1——postBodies 涨到 2
+    // A 没有」的前端窗口），成功才带 clientReport=1——postBodies 涨到 2；
+    // P-20261207-3：终端事件腿同批发送（POST 落账 + 直链携带 terminalEvents=1）
     await section.locator('[data-testid="svclog-diag"]').click()
     await expect.poll(() => postBodies.length, { timeout: 10_000 }).toBe(2)
+    await expect.poll(() => termPosted, { timeout: 10_000 }).toBe(1)
     const freshPosted = postBodies[1]!
     expect(freshPosted).not.toHaveProperty('resource') // 与 A 同一 server 作用域通道
     await expect.poll(async () => page.evaluate(() =>
@@ -431,11 +541,14 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
     const clicks = await page.evaluate(() =>
       (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks)
     expect(clicks[0]!.href).toContain('clientReport=1')
+    expect(clicks[0]!.href).toContain('terminalEvents=1')
   })
 
   test('POST 失败（route abort）→ A toast「本地已保存」；B 快照上传失败 toast + 直链不带 clientReport、下载不阻断', async ({ page }) => {
     test.setTimeout(120_000)
     await page.route('**/api/system/diagnostics/client-report', (route) => route.abort())
+    // 终端事件腿同样 abort（P-20261207-3：双腿独立失败独立降级）
+    await page.route('**/api/system/diagnostics/terminal-events', (route) => route.abort())
     await page.route('**/api/system/logs/dates', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [] }) }))
     await page.route('**/api/system/logs*', (route) =>
@@ -476,5 +589,48 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
       (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks)
     expect(clicks[0]!.href).toContain('days=3')
     expect(clicks[0]!.href).not.toContain('clientReport')
+    expect(clicks[0]!.href).not.toContain('terminalEvents')
+  })
+
+  test('终端事件腿 404（旧服务端混版）→ 轻提示不阻断，直链仍带 clientReport=1 不带 terminalEvents（失败隔离只 404 自身）', async ({ page }) => {
+    test.setTimeout(120_000)
+    await page.route('**/api/system/diagnostics/client-report', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }))
+    // P-20261207-3 偏离声明的混版形态：beta11 之前的服务端无本端点 → 404，
+    // 前端 graceful 跳过（与 clientReport 对旧服务端的降级同口径），另一腿
+    // 不受牵连
+    await page.route('**/api/system/diagnostics/terminal-events', (route) =>
+      route.fulfill({ status: 404, contentType: 'application/json', body: '{"err":"notFound"}' }))
+    await page.route('**/api/system/logs/dates', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [] }) }))
+    await page.route('**/api/system/logs*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tailBody('2026-10-24', TAIL_LINES)) }))
+    await page.route('**/api/system/diagnostics/export*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: PROBE_FIXTURE }) }))
+    await page.addInitScript(() => {
+      const w = window as unknown as { __diagClicks?: { href: string }[] }
+      w.__diagClicks = []
+      const origClick = HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
+        if (this.href.includes('/api/system/diagnostics/export')) {
+          w.__diagClicks!.push({ href: this.href, download: this.download })
+          return
+        }
+        return origClick.call(this)
+      }
+    })
+
+    const section = await openServerLogs(page)
+    await section.locator('[data-testid="svclog-diag"]').click()
+    // 404 轻提示可见（终端事件腿独享文案），不阻断直链
+    await expect(page.locator('.n-message').filter({ hasText: '终端事件上传失败' })).toBeVisible({ timeout: 10_000 })
+    await expect.poll(async () => page.evaluate(() =>
+      (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks.length),
+    { timeout: 10_000 }).toBe(1)
+    const clicks = await page.evaluate(() =>
+      (window as unknown as { __diagClicks: { href: string }[] }).__diagClicks)
+    // 快照腿成功 → clientReport=1 保留；终端事件腿 404 → 参数不带，导出照常
+    expect(clicks[0]!.href).toContain('clientReport=1')
+    expect(clicks[0]!.href).not.toContain('terminalEvents')
   })
 })

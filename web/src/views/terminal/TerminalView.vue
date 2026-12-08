@@ -15,7 +15,7 @@ import { useLockStore } from '../../stores/lock'
 import { useNotificationStore } from '../../stores/notification'
 import { useI18n } from '../../composables/useI18n'
 import { usePanelLayout } from '../../composables/usePanelLayout'
-import { useTerminalInstances } from '../../composables/useTerminalInstances'
+import { useTerminalInstances, createPaneRefRegistry } from '../../composables/useTerminalInstances'
 import { useTerminalContextMenu } from '../../composables/useTerminalContextMenu'
 import { useSnippetShare } from '../../composables/useSnippetShare'
 import { useEditorAskAgent } from '../../composables/useEditorAskAgent'
@@ -122,25 +122,20 @@ const { currentScrollbackLines, historyEnabled, effectiveBackend, fetchSettings 
 //    selectTab / fitAllPanes / toggleMaximize 等按 id 查找的逻辑保持零改动
 const instancesApi = useTerminalInstances()
 
-// 各 pane 组件引用（按 paneId 索引）：右键菜单 / 工具栏 / AI 插入等宿主动作经此下发
+// 各 pane 组件引用（按 paneId 索引）：右键菜单 / 工具栏 / AI 插入等宿主动作经此下发。
+// 登记经 token 化 refFn（P-20261127-4 竞态修复，所有权比对理由见 createPaneRefRegistry
+// 头注——分屏 ghost tab 卸载的 ref(null) 不得误摘真身 pane 的登记），refs 是 Map
+// 视图，既有 `.get(id)` 消费面零改动
 type TerminalPaneInstance = InstanceType<typeof TerminalPane>
-const paneRefs = new Map<string, TerminalPaneInstance>()
-function setPaneRef(paneId: string, el: unknown): void {
-  if (el) {
-    paneRefs.set(paneId, el as TerminalPaneInstance)
-  } else {
-    paneRefs.delete(paneId)
-  }
-}
+const paneRefsReg = createPaneRefRegistry<TerminalPaneInstance>()
+const paneRefs = paneRefsReg.refs
 
 // secondary pane 的 :ref 构造器：必须在渲染期就把 paneId 捕获进闭包。
 // split 收起时 tab.panes 先被清空、v-if 再卸载副 pane，ref(null) 回调若在调用时
 // 才求值 tab.panes![1] 会读到 undefined[1] 直接抛 TypeError（旧代码同款晚绑定缺陷）
 function secondaryPaneRefFn(tab: TermTab): (el: unknown) => void {
   const pid = tab.panes?.[1]
-  return (el) => {
-    if (pid) setPaneRef(pid, el)
-  }
+  return pid ? paneRefsReg.refFn(pid) : () => {}
 }
 
 // 粘贴上传策略：项目终端 paste-image 端点（供 TerminalPane 注入 useTerminalClipboard）。
@@ -670,7 +665,7 @@ const paneHandlers = {
   onOscEvent: onOscEventSync,
   resizeTerminal,
   redrawTerminal,
-  setPaneRef,
+  paneRefFn: paneRefsReg.refFn,
   secondaryPaneRefFn,
   handlePaneClick,
   focusOtherPane,
@@ -956,6 +951,15 @@ defineExpose({
   // 命令面板「新建终端」等宿主级入口：创建并激活新 tab（无项目时内部 toast 提示）。
   // dir（P-20261005-192 目录级终端直达）：项目相对工作目录，空 = 项目根
   createTerminal: (dir?: string) => tabsApi.createTerminal(dir),
+  // 聚焦活动 tab 的活动 pane xterm（P-20261127-4 Ctrl+` 三态「聚焦轴」）：分屏双
+  // pane 时聚焦用户正看的 activePaneId 对应 pane（未 split 恒等 tab.id，解析口径
+  // 同 openBookmarkPanel）；无活动 tab 静默返回。消费方 useLayoutShell
+  // .toggleTerminalPanel（未开→开面板即聚焦 / 已开焦点在外→只聚焦不关）
+  focusActivePane(): void {
+    const tab = tabs.value.find((t) => t.id === activeTabId.value)
+    if (!tab) return
+    paneRefs.get(tab.activePaneId || tab.id)?.focus()
+  },
   // Esc 逐层收起（P-20261004-12）：收回 z 最高的浮动终端窗（一次一层）。浮动窗
   // z 基座 3000+（TerminalPanesArea.floatStyle），是布局浮出层的最上层，先于
   // 最大化/底栏被逐层收回；无浮动态返回 false 放行后续层

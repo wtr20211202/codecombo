@@ -152,12 +152,16 @@ test.describe('全屏遮罩过渡防御与闪烁自诊断', () => {
     expect(flickerLines.some(l => l.includes('show') && l.includes('.app-boot-loading'))).toBe(true)
     expect(flickerLines.some(l => l.includes('phase=leave-active') && l.includes('.app-boot-loading'))).toBe(true)
     expect(flickerLines.some(l => l.includes('hide') && l.includes('.app-boot-loading'))).toBe(true)
+    // 终端段计数（P-20261207-2 S2）：启动即打基线行，流内可 grep
+    expect(flickerLines.some(l => /\[flicker\] terminal lruRemount=\d+ visibilityHeal=\d+/.test(l))).toBe(true)
     const dump = await page.evaluate(() => {
       const w = window as unknown as { __scFlickerLog?: unknown[]; __scFlickerDump?: () => string }
       return { log: w.__scFlickerLog, text: w.__scFlickerDump?.() ?? '' }
     })
     expect((dump.log ?? []).length).toBeGreaterThan(0)
     expect(dump.text).toContain('app-boot-loading')
+    // 导出尾行带终端段计数（智能体取数口一次拿两面）
+    expect(dump.text.split('\n').at(-1)).toMatch(/\[flicker\] terminal lruRemount=\d+/)
 
     // 全屏遮罩族离场豁免规则 + coarse 减半规则均已随构建出包（scoped 规则扫描）
     const css = await scanOverlayCssRules(page)

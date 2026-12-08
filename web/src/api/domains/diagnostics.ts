@@ -10,7 +10,7 @@
 import type { AxiosRequestConfig } from 'axios'
 import api from '../http'
 import { instanceApiBase } from '../../utils/directDownload'
-import type { ServerClientReportPayload } from '../../utils/browserDiagnostics'
+import type { ServerClientReportPayload, ServerTerminalEventsPayload } from '../../utils/browserDiagnostics'
 
 /** manifest 条目状态（与 server/diagnostics 的 Status 常量一一对应） */
 export type DiagnosticsEntryStatus = 'present' | 'truncated' | 'absent' | 'derived' | 'omitted' | 'denied'
@@ -73,6 +73,46 @@ export interface DiagnosticsExportParams {
    * 经 /proxy 的远程实例 cookie Path 不匹配天然退化为 absent（fail-closed）
    */
   clientReport?: boolean
+  /**
+   * 终端事件取证附带（P-20261207-3）：与 clientReport 同族条件携带——前端
+   * 「导出诊断包」同批双 POST（client-report → terminal-events 串行，后者
+   * 复用前者种下的会话 cookie）成功才置 true。失败/超时/旧服务端 404 不带
+   * 参数照常下载；参数不在场服务端不产生 state/terminal-events.json 条目。
+   * 经 /proxy 的远程实例 cookie Path 不匹配天然退化为 absent（fail-closed）
+   */
+  terminalEvents?: boolean
+  /**
+   * 自动快照附带（P-20261127-6）：缺省附带（参数不带=开）；false 显式带
+   * autoSnapshot=0 关闭——与周期设置 agentDiagAutoSnapshotMin 是两个控制面
+   * （附带开关 × 采集周期，命名域统一 autoSnapshot 族）。盘上无快照/坏文件
+   * 时 manifest 以 absent+reason 注明，绝不失败
+   */
+  autoSnapshot?: boolean
+}
+
+/** 自动快照存档条目（服务端 snap-<ts>.json 的投影） */
+export interface AutoSnapshotEntry {
+  file: string
+  generatedAt: string
+  trigger: 'periodic' | 'stall-recovery' | string
+  bytes: number
+  /** stall-recovery 快照的触发停顿记录（periodic 无此字段） */
+  stall?: { suspect: string; durationMs: number; startedAt?: string } | null
+}
+
+/** 自动快照目录投影（GET /api/system/diagnostics/auto-snapshots） */
+export interface AutoSnapshotListReport {
+  dir: string
+  enabled: boolean
+  intervalMin: number
+  count: number
+  totalBytes: number
+  /** 解析失败份数（坏文件浮出，不静默消失） */
+  corrupt: number
+  items: AutoSnapshotEntry[]
+  latest?: AutoSnapshotEntry
+  /** 无有效快照时的缺席缘由（「缺席即证据」） */
+  latestReason?: string
 }
 
 export const diagnosticsApi = {
@@ -87,8 +127,19 @@ export const diagnosticsApi = {
     if (params?.deep) q.set('deep', '1')
     // 条件携带只表达「带参数」意图：true→clientReport=1，缺省不带参数
     if (params?.clientReport) q.set('clientReport', '1')
+    // 终端事件取证腿（P-20261207-3）：同族条件携带
+    if (params?.terminalEvents) q.set('terminalEvents', '1')
+    // 自动快照附带缺省开：false 才显式带 autoSnapshot=0（P-20261127-6）
+    if (params?.autoSnapshot === false) q.set('autoSnapshot', '0')
     const qs = q.toString()
     return `${instanceApiBase()}/system/diagnostics/export${qs ? `?${qs}` : ''}`
+  },
+  /** 自动快照清单（P-20261127-6 S5）：诊断面板状态行 + agent 判读崩溃前取证 */
+  autoSnapshots: (config?: AxiosRequestConfig) =>
+    api.get<{ data: AutoSnapshotListReport }>('/system/diagnostics/auto-snapshots', config) as unknown as Promise<{ data?: AutoSnapshotListReport }>,
+  /** 最新快照直链（同源原生 GET；服务端解析固定文件名，无按名遍历面） */
+  latestAutoSnapshotUrl(): string {
+    return `${instanceApiBase()}/system/diagnostics/auto-snapshots/latest`
   },
   /**
    * 浏览器侧诊断报告上传（P-20261126-2 P-2b / P-20261127-1 修订）：调用点
@@ -100,4 +151,14 @@ export const diagnosticsApi = {
    */
   postClientReport: (payload: ServerClientReportPayload, config?: AxiosRequestConfig) =>
     api.post('/system/diagnostics/client-report', payload, config) as unknown as Promise<{ data?: { ok?: boolean } }>,
+
+  /**
+   * 终端事件取证上传（P-20261207-3）：「导出诊断包」同批双 POST 的终端事件腿
+   * ——串行于 client-report 之后（复用其响应种下的 sc_diag_session cookie，
+   * 服务端同 sid 记账不重铸）。载荷 = buildTerminalEventsReport 裁剪版（最新
+   * 50 条），**不要**直接送本地全量环。失败不阻断（silent + 3s 超时由调用点给；
+   * 旧服务端 404 → 调用点降级为不带 terminalEvents 参数照常导出）
+   */
+  postTerminalEvents: (payload: ServerTerminalEventsPayload, config?: AxiosRequestConfig) =>
+    api.post('/system/diagnostics/terminal-events', payload, config) as unknown as Promise<{ data?: { ok?: boolean } }>,
 }

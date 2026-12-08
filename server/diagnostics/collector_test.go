@@ -324,3 +324,50 @@ func keys(m map[string]Entry) []string {
 	}
 	return out
 }
+
+// 采集报告契约：Plan 产出的 manifest 带 deep 字段（增量契约），
+// collection-report 记录探针五态且带 logWrite 段
+func TestPlanDeepManifestAndCollectionReport(t *testing.T) {
+	dir, now := fixtureDir(t)
+	b, err := Plan(context.Background(), Options{DataDir: dir, Version: "9.9.9", Now: now, Mask: true, Deep: true})
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if !b.Manifest.Deep {
+		t.Fatal("manifest.deep must be true for deep collection")
+	}
+	byName := map[string]Entry{}
+	for _, e := range b.Manifest.Entries {
+		byName[e.Name] = e
+	}
+	for _, want := range []string{
+		"state/requests.json", "state/stalls.json", "state/host.json", "state/host-history.json",
+		"state/net.json", "state/tls.json", "state/share-health.json", "state/self-probe.json",
+		"state/large-files.json", "state/collection-report.json",
+	} {
+		if e := byName[want]; e.Status != StatusDerived {
+			t.Fatalf("%s status = %q, want derived", want, e.Status)
+		}
+	}
+	var report reportDoc
+	for _, e := range b.entries {
+		if e.meta.Name != "state/collection-report.json" {
+			continue
+		}
+		if err := json.Unmarshal(e.content, &report); err != nil {
+			t.Fatalf("collection-report invalid json: %v", err)
+		}
+	}
+	if !report.Deep || report.BudgetMS <= 0 {
+		t.Fatalf("collection-report header off: deep=%t budgetMs=%d", report.Deep, report.BudgetMS)
+	}
+	if len(report.Probes) == 0 {
+		t.Fatal("collection-report must list probes")
+	}
+	if report.LogWrite == nil {
+		t.Fatal("collection-report must carry the logWrite probe")
+	}
+	if b.Manifest.SchemaVersion != 1 {
+		t.Fatalf("schemaVersion = %d, want 1 (incremental contract)", b.Manifest.SchemaVersion)
+	}
+}

@@ -31,6 +31,9 @@
 //              notesNextTab/notesPrevTab，useNotesKeyboard document capture 消费、
 //              面板根节点包含判定）——独立作用域（焦点域）；
 //              消费链锚点对账见 extractNotesKeymapConsumers
+//   files     = views/files/FileTreeView.vue 树容器硬编码 F2（P-20261204-1：焦点在
+//              .tree-list 内才到达的树重命名键，case 'F2' → startRename；帮助文件树组
+//              静态行的对账面。单键无修饰符不入 keyInventory——见 INVENTORY_EXEMPT）
 //   monaco   = editor.addAction({ keybindings: [monaco.KeyMod... | monaco.KeyCode...] })
 //              （全 src 扫描；历史提案写的 addCommand 已演进为 addAction，纯右键菜单项
 //              无 keybindings 不入表；编辑器域注册表动作的键位动态注入后不再有
@@ -311,6 +314,22 @@ function extractNotesKeymapConsumers() {
   }
 }
 
+// ---- ③c files：文件树容器硬编码键（P-20261204-1）-----------------------------
+//
+// 树 F2（重命名选中节点）注册于 FileTreeView 树容器 keydown handler（焦点在
+// .tree-list 内才到达，非 keymap 注册表动作、不改绑），帮助文件树组静态行的
+// 对账面。原 .tree-list 容器级「F2 重命名」hover title（P-20261001-23 遗留）
+// 已随 P-20261204-1 删除——键位可发现性由 ShortcutsHelp 文件树组承接。
+
+function extractFileTree() {
+  const text = read(path.join('views', 'files', 'FileTreeView.vue'))
+  if (!text) return
+  const f = 'src/views/files/FileTreeView.vue'
+  const hit = firstMatch(text, /case 'F2':\s*\{/)
+  need(!!hit, 'FileTreeView 树容器 F2 重命名（case \'F2\'）')
+  if (hit) reg('f2', 'files', `${f}:${lineOf(text, hit.index)}`, '文件树 F2 重命名（树容器焦点域）')
+}
+
 // ---- ③ monaco：addAction keybindings（全 src 扫描） --------------------------
 
 const MONACO_MODS = {
@@ -467,9 +486,10 @@ function extractApprovalHotkeys() {
 //     （防新键注册后扫描面失明）。keymap 注册表动作（P-20261003-111 起含终端域，
 //     label 'keymap:*'）与锁定键由 keymap store 的 conflicts 按域语义自覆盖、平台
 //     互斥默认（variant）非运行时事实，均不入清单；EXEMPT 豁免不可捕获键
-//     （单键无修饰符）
+//     （单键无修饰符——用户改键捕获链 normalizeLayoutCombo 要求 ≥1 修饰符，
+//     裸单键永不与改绑动作撞键；f2 文件树重命名 P-20261204-1 同此口径）
 
-const INVENTORY_EXEMPT = new Set(['escape', '?', 'r'])
+const INVENTORY_EXEMPT = new Set(['escape', '?', 'r', 'f2'])
 
 function checkRuntimeInventory() {
   const text = read(path.join('utils', 'keyInventory.ts'))
@@ -581,11 +601,11 @@ function reconcileHelp(keymapIds) {
 
 // ---- 冲突检测 + 输出 ----------------------------------------------------------
 
-const SCOPE_ORDER = ['global', 'terminal', 'monaco', 'notes', 'monitor', 'approval', 'vendor']
+const SCOPE_ORDER = ['global', 'terminal', 'monaco', 'notes', 'files', 'monitor', 'approval', 'vendor']
 // 失明守卫：各作用域最低提取数（P-20261003-111 后实际 global≈37 / terminal≈31：
 // 终端域含注册表 13 动作 + Alt+1-9 / Ctrl+Shift+1-9 区间键）。低于基线说明
 // 注册模式漂移使提取正则失明——显式失败优于静默漏报（对账只护得住帮助承诺过的键）
-const SCOPE_MIN = { global: 30, terminal: 25, monaco: 2, notes: 3, monitor: 1, approval: 3, vendor: 3 }
+const SCOPE_MIN = { global: 30, terminal: 25, monaco: 2, notes: 3, files: 1, monitor: 1, approval: 3, vendor: 3 }
 
 function main() {
   const keymapIds = extractKeymap()
@@ -595,6 +615,7 @@ function main() {
   extractTerminalKeys()
   extractEditorKeymapConsumers()
   extractNotesKeymapConsumers()
+  extractFileTree()
   extractMonaco()
   extractMonitor()
   extractApprovalHotkeys()

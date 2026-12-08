@@ -40,9 +40,10 @@ test.describe('快捷键作用域标签', () => {
     await openProjectPage(page)
     const help = await openHelp(page)
 
-    // 基线：7 个分组（全局/编辑器/终端/笔记面板 P-20261107-5/审批等待/值班大屏/
-    // 鼠标与拖拽 P-20261005-184），每行都有作用域徽标（鼠标行的 trigger 短语也带徽标）
-    await expect(help.locator('.sc-help-group')).toHaveCount(7)
+    // 基线：8 个分组（全局/编辑器/终端/笔记面板 P-20261107-5/文件树 P-20261204-1/
+    // 审批等待/值班大屏/鼠标与拖拽 P-20261005-184），每行都有作用域徽标
+    //（鼠标行的 trigger 短语也带徽标）
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
     const rows = help.locator('.sc-help-row')
     const rowCount = await rows.count()
     expect(rowCount).toBeGreaterThanOrEqual(47)
@@ -72,10 +73,16 @@ test.describe('快捷键作用域标签', () => {
       groupOf(help, '值班大屏').locator('.sc-help-row').filter({ hasText: '刷新大屏数据' }).locator('.sc-help-scope'),
     ).toHaveText('值班大屏')
 
-    // 笔记面板组（P-20261107-5）：notes 域三行（keymap 注册表动态行）全标 笔记面板
+    // 笔记面板组（P-20261107-5，P-20261112-9-S2 扩至 5 行）：notes 域 keymap 注册表
+    // 动态行全标 笔记面板（保存/新建/重命名 + tab 循环两行）
     const notesGroup = groupOf(help, '笔记面板')
-    await expect(notesGroup.locator('.sc-help-row')).toHaveCount(3)
-    await expect(notesGroup.locator('.sc-help-scope').filter({ hasText: '笔记面板' })).toHaveCount(3)
+    await expect(notesGroup.locator('.sc-help-row')).toHaveCount(5)
+    await expect(notesGroup.locator('.sc-help-scope').filter({ hasText: '笔记面板' })).toHaveCount(5)
+
+    // 文件树组（P-20261204-1）：树容器焦点域 F2 静态行全标 文件树
+    const filesGroup = groupOf(help, '文件树')
+    await expect(filesGroup.locator('.sc-help-row')).toHaveCount(1)
+    await expect(filesGroup.locator('.sc-help-scope').filter({ hasText: '文件树' })).toHaveCount(1)
   })
 
   test('作用域筛选 chip：点选只留该域分组、与文本过滤 AND 叠加、全部/再点复位', async ({ page }) => {
@@ -115,14 +122,19 @@ test.describe('快捷键作用域标签', () => {
       editorGroupGlobal.locator('.sc-help-row').filter({ hasText: '保存当前文件' }),
     ).toHaveCount(0)
 
-    // 「全部」chip 复位：7 分组全量回归（P-20261107-5 起含笔记面板组）
+    // 文件树作用域 chip（P-20261204-1）：files 域仅文件树组在场
+    await chip('files').click()
+    await expect(help.locator('.sc-help-group')).toHaveCount(1)
+
+    // 「全部」chip 复位：8 分组全量回归（P-20261107-5 起含笔记面板组、
+    // P-20261204-1 起含文件树组）
     await chip('all').click()
-    await expect(help.locator('.sc-help-group')).toHaveCount(7)
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
 
     // 再点已选 chip 同样复位（二次点击 toggle-off）
     await chip('approval').click()
     await expect(help.locator('.sc-help-group')).toHaveCount(1)
     await chip('approval').click()
-    await expect(help.locator('.sc-help-group')).toHaveCount(7)
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
   })
 })

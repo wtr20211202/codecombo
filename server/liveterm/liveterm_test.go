@@ -6,9 +6,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"codecombo/server/terminal"
 )
 
-// fakeSession 可编程桩会话：手工派发输出/注销，回看返回录制的历史
+// fakeSession 可编程桩会话：手工派发输出/注销，回看返回录制的历史。
+// AttachReplay 默认 native 形态（不支持合成）——存量用例的播种路径维持
+// CaptureScrollback 回落，回归锚不变（P-20261207-1）；tmux 形态见
+// seed_test.go 的 persistentSession
 type fakeSession struct {
 	mu         sync.Mutex
 	handlers   map[int]func([]byte)
@@ -38,6 +43,11 @@ func (f *fakeSession) CaptureScrollback(int) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.scrollback, nil
+}
+
+// AttachReplay 桩默认不支持（native 形态）：播种回落 CaptureScrollback
+func (f *fakeSession) AttachReplay(int) ([]byte, error) {
+	return nil, terminal.ErrAttachReplayUnsupported
 }
 
 func (f *fakeSession) Size() (uint16, uint16) { return f.cols, f.rows }

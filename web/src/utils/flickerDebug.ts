@@ -20,7 +20,14 @@
  * `style`），启动时另打一行 env（低特效档状态 + WebGL 渲染器 + rAF 帧间隔 p50/p95）
  * ——「模糊重采样」与「GPU/捕获侧」两大同级嫌疑的现场判别依据；不可测字段降级
  * 'unknown'/0，jsdom 与禁 WebGL 环境不抛错。
+ *
+ * P-20261207-2 S2 扩展：`[flicker] terminal …` 终端段计数行（启动/停止/导出各
+ * 一行，pane 级终端事件环 getTerminalEventCounts）——终端渲染链可避免闪源
+ * （重挂/可见性自愈/风暴自愈/重绘/WebGL 降级）在远控采集面的现场判别依据；
+ * 事件明细不进本流（纯内存环随「导出浏览器诊断」的 terminalEvents 节带走）。
  */
+
+import { getTerminalEventCounts } from './terminalEventRing'
 
 /** 激活参数名（URL query key） */
 export const FLICKER_DEBUG_QUERY_KEY = '__debug-flicker'
@@ -107,6 +114,13 @@ export function formatFlickerEvent(e: FlickerEvent): string {
 /** 环境快照 → 控制台行（与事件流同前缀，`env` 段一眼可辨） */
 export function formatFlickerEnv(env: FlickerEnv): string {
   return `${FLICKER_LOG_PREFIX} env low-fx=${env.lowFx} webgl=${env.webglRenderer} raf-p50=${env.rafP50}ms raf-p95=${env.rafP95}ms`
+}
+
+/** 终端事件环计数 → 控制台行（P-20261207-2 S2，`terminal` 段一眼可辨）：
+ *  visibilityHealSkip 单列——自愈被去重守卫跳过与真正执行是两类事实 */
+export function formatFlickerTerminalCounts(): string {
+  const c = getTerminalEventCounts()
+  return `${FLICKER_LOG_PREFIX} terminal lruRemount=${c.lruRemount} visibilityHeal=${c.visibilityHeal} visibilityHealSkip=${c.visibilityHealSkip} fitDeep=${c.fitDeep} stormHeal=${c.stormHeal} redrawCall=${c.redrawCall} webglContextLoss=${c.webglContextLoss} connectingOn=${c.connectingOn} connectingOff=${c.connectingOff}`
 }
 
 /** 计算样式采样（show 时调用）：不可读属性降级 'unknown'，异常不抛出（诊断不反噬） */
@@ -202,7 +216,9 @@ export function startFlickerDebug(win: DomWindow = window): () => void {
 
   const buffer: FlickerEvent[] = []
   fw.__scFlickerLog = buffer
-  fw.__scFlickerDump = () => buffer.map(formatFlickerEvent).join('\n')
+  // 导出带终端段计数尾行（P-20261207-2 S2）：智能体取数口一次拿到遮罩事件流
+  // + 终端闪源计数两面
+  fw.__scFlickerDump = () => buffer.map(formatFlickerEvent).concat(formatFlickerTerminalCounts()).join('\n')
 
   const startedAt = Date.now()
   // 同元素去重：类名没变的重复 attribute 突变不打（Vue 批量 patch 常见）
@@ -314,6 +330,9 @@ export function startFlickerDebug(win: DomWindow = window): () => void {
   win.console.log(
     `${FLICKER_LOG_PREFIX} session start selectors=${FLICKER_WATCH_SELECTORS.join(',')}`,
   )
+  // 终端段计数随启动打一行（P-20261207-2 S2）：激活前的终端闪源计数即基线；
+  // 停止行再打一次——两行差值即本会话窗口内的终端闪源量
+  win.console.log(formatFlickerTerminalCounts())
   // 环境快照（低特效档/WebGL/rAF）随启动打一行：rAF 采样约 300ms 后落地；
   // 不可测环境（jsdom/无 rAF）立即以 raf=0ms 打出，不阻塞会话启动
   reportEnv()
@@ -326,6 +345,7 @@ export function startFlickerDebug(win: DomWindow = window): () => void {
     win.console.log(
       `${FLICKER_LOG_PREFIX} session stop events=${buffer.length}（缓冲保留于 window.__scFlickerLog，__scFlickerDump() 导出）`,
     )
+    win.console.log(formatFlickerTerminalCounts())
     if (running && running.stop === stop) running = null
   }
   running = { stop }

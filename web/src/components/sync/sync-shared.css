@@ -1,0 +1,55 @@
+/* 同步中心跨节共享样式（P-20261127-3 自 SyncCenterPanel scoped style 提取）：
+   宿主壳与五子组件共用的节框架类。scoped 样式不随模板迁子组件——共享类提到
+   本公共面：本文件为普通全局 css（sync-* 类名前缀全仓唯一，无外溢风险），由
+   SyncCenterPanel 壳 import 注入一次，子组件不重复引入；各组件独有类仍留各自
+   scoped style（逐组件随迁）。主题适配纪律同源：全部走既有主题变量（--sc-* /
+   color-mix），禁硬编码色。 */
+.sync-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sync-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sync-section-title {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: none;
+}
+.sync-count {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.sync-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+.sync-chip {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.sync-chip.is-on {
+  border-color: var(--brand-accent);
+  color: var(--brand-accent);
+  background: color-mix(in srgb, var(--brand-accent) 10%, transparent);
+}
+.sync-resolve-btn {
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}

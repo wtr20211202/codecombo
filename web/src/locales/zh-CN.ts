@@ -329,7 +329,9 @@ export default {
     // 工作区预设直达（P-20261004-49）：静态行（数字捕获链 Alt 分支，审计脚本对账）
     workspacePresets: '恢复工作区预设（列表第 N 个）',
     openSettings: '打开设置',
-    toggleTerminal: '显示/隐藏终端面板',
+    // P-20261127-4 三态语义改写（原「显示/隐藏终端面板」在新语义下失真）：
+    // 未开→开+聚焦 / 已开未聚焦→聚焦 / 已聚焦→收回
+    toggleTerminal: '聚焦 / 切换终端面板',
     newTerminal: '新建终端',
     previewToggle: '显示/隐藏端口预览面板',
     closeTab: '关闭当前标签',
@@ -395,9 +397,13 @@ export default {
     scopeApproval: '审批等待',
     scopeMonitor: '值班大屏',
     scopeNotes: '笔记面板',
+    scopeFiles: '文件树',
     scopeFilterLabel: '按作用域筛选',
     // 笔记面板组（P-20261107-5）：notes 域三键（useNotesKeyboard 焦点域消费）
     groupNotes: '笔记面板',
+    // 文件树组（P-20261204-1）：树容器焦点域键（.tree-list keydown 硬编码登记）
+    groupFiles: '文件树',
+    filesRename: '重命名选中的文件（树内行）',
     // 审批键盘裁决（P-20261003-1）备忘单行：待裁决卡在屏且焦点不在输入面时生效
     groupApproval: '审批等待',
     approvalAllowOnce: '允许一次',
@@ -490,6 +496,9 @@ export default {
     agentApprovalModeAllow: '永久放行（不再询问）',
     agentApprovalMode24hHint: '保存后从保存时刻起算 24 小时，到期自动恢复每次询问',
     agentApprovalMode24hRemaining: '当前在档：剩余 {remaining}，到期自动恢复每次询问',
+    approvalBadgePosReset: '复位色点位置',
+    approvalBadgePosResetTitle: '放行徽标收起色点若被拖动过，复位到右下角默认位置',
+    approvalBadgePosResetDone: '色点位置已复位',
     approvalRecordingLabel: '审批过程实况录制（审批弹出期间录下终端实况，默认关闭）',
     uiSnapshotLabel: '用户现场上报（把当前文件/行号/面板/终端会话共享给智能体，默认开启）',
     // 会话启动上下文（P-20261006-47）：新建 agent 会话自动附带的「工作台背景资料」
@@ -4209,7 +4218,6 @@ export default {
     // 目录拖入整树枚举的量级护栏触顶提示
     dropFolderTruncated: '拖入内容较多，仅收录前 {n} 个文件',
     viewOnPlatform: '在 {platform} 上查看',
-    f2RenameHint: '选中文件后按 F2 重命名',
     batch: {
       download: '下载选中（{n} 项）',
       share: '分享选中（{n} 项）',
@@ -4864,6 +4872,8 @@ export default {
     // 布局锁定（P-20261003-180）：防误拖 toggle——锁定时分隔条/tab/树拖拽入口统一短路
     layoutLockOn: '锁定布局（防误拖：禁用分隔条/标签/文件树拖拽，点击与键盘不受影响）',
     layoutLockOff: '解锁布局',
+    // 锁定短路轻提示（P-20261204-2 S2②）：拖拽命中静默短路时说明原因与出口
+    layoutLockedDragToast: '布局已锁定，拖拽被禁用（顶栏锁图标可解锁）',
     welcomeStart: '开始',
     welcomeRecent: '最近文件',
     welcomeNoRecent: '暂无最近打开的文件',
@@ -5129,8 +5139,13 @@ export default {
       purge: '彻底删除（不可恢复）',
       purgeConfirm: '再点一次确认彻底删除',
       purgeFailed: '彻底删除失败',
-      // S2 标签裁决链：文案明示「载入服务端版本」会一并放弃未落盘的本地标签编辑
-      conflictDetected: '笔记已被外部修改（agent 或其他设备）；「载入服务端版本」将一并放弃未保存的标签编辑',
+      // S2 标签裁决链：文案明示「载入服务端版本」会一并放弃未落盘的本地标签编辑。
+      // P-20261205-2 校准：自动合并只认纯尾追加——挂条语义是「外部改写/删除了内容，
+      // 无法自动合并」（含与本地不重叠的替换），不再是宽泛的「被外部修改」
+      conflictDetected: '笔记内容被外部改写或删除，无法自动合并；「载入服务端版本」将一并放弃未保存的标签编辑',
+      // P-20261205-2：真冲突经严格尾追加三方合并写回后的可见反馈（合并属程序化换
+      // 值、undo 栈可能重置——提示让「正文多了一段」有解释）
+      autoMerged: '已自动合并外部追加的内容',
       conflictOverwrite: '用我的覆盖',
       conflictLoad: '载入服务端版本',
       conflictSaveAs: '另存为新篇',
@@ -5461,6 +5476,11 @@ export default {
   commits: {
     selectBranchTag: '选择分支/标签',
     searchCommits: '搜索提交…',
+    // 搜索档位（P-20261130-1-S2）：默认按选中分支搜，「所有分支」勾选走全分支档
+    searchAllBranches: '所有分支',
+    searchScopeBranch: '分支 {branch}',
+    searchScopeAll: '所有分支',
+
     dateRange: '时间范围',
     noMatch: '无匹配提交',
     loadMore: '滚动加载更多…',
@@ -6645,7 +6665,8 @@ export default {
       h24Applied: '已放行 24 小时，到期自动恢复询问',
     },
     // 放行态常驻徽标（P-20261002-126 + P-20261003-316 按档分语）：悬停说明 /
-    // 点击直达设置恢复入口；24h 档带剩余时限
+    // 点击直达设置恢复入口；24h 档带剩余时限。收起形态（P-20261203-1）：
+    // × 悬显收起钮 / 收起色点 title+aria-label（色点提示=按档语义+恢复指引拼合）
     badge: {
       always: '全局放行中',
       h24: '24h 放行中 · 剩余 {remaining}',
@@ -6656,6 +6677,8 @@ export default {
       tipAlways: '全局放行中：所有高危操作不再询问，已跳过审批确认。点击前往设置恢复「每次询问」',
       tip24h: '24 小时放行中：所有高危操作暂不询问，到期自动恢复。点击前往设置查看/改回',
       tipSession: '会话级放行中：放行会话的高危操作暂不询问，会话关闭即恢复。点击前往设置改回',
+      collapseTip: '收起放行提醒（放行仍在生效，点击色点恢复）',
+      collapsedTip: '点击恢复完整提醒，可拖动调整位置',
     },
     // 键盘裁决（P-20261003-1）：1/2/3 三选直达（键 2 开放行时限弹层，弹层内
     // 1/2/3 直选三档；动作按钮悬停提示标明键位）
@@ -7380,7 +7403,8 @@ export default {
     actions: {
       toggleSidebar: '显示/隐藏侧边栏',
       newTerminal: '新建终端',
-      toggleTerminal: '显示/隐藏终端面板',
+      // P-20261127-4 三态语义改写（原「显示/隐藏终端面板」失真），与 shortcuts.toggleTerminal 对账同步
+      toggleTerminal: '聚焦 / 切换终端面板',
       previewToggle: '显示/隐藏端口预览面板',
       closeTab: '关闭当前标签',
       cycleTab: '循环切换编辑器标签',
@@ -7581,6 +7605,7 @@ export default {
       diagStartedNoProbe: '诊断包下载已开始（体量预览失败，大小未知）',
       diagPreviewFailed: '体量预览失败（下载已开始）',
       diagClientReportFailed: '浏览器快照上传失败，本次诊断包不含浏览器报告（服务端证据照常下载）',
+      diagTerminalEventsFailed: '终端事件上传失败，本次诊断包不含终端事件取证（诊断包照常下载）',
       // 浏览器诊断（P-20261124-2 S1a⑤；P-20261126-2 P-2b 附带上传）：本地 JSON
       // 直接下载不经服务器，下载保底成功后异步附带进服务端会话窗；导出诊断包
       // 时前端会自动附带最新快照（P-20261127-1），不依赖先点本按钮
@@ -7589,6 +7614,13 @@ export default {
       browserDiagDone: '浏览器诊断已下载（{n} 条记录）',
       browserDiagFailed: '浏览器诊断生成失败，请重试',
       browserDiagNotAttached: '浏览器诊断已保存到本地；附带进服务端诊断包失败',
+      // 自动快照（P-20261127-6）：内存态证据周期落盘，状态行 + 最新快照直链
+      autoSnapState: '自动快照：最近 {time} · {n} 份 · 共 {size}',
+      autoSnapEmpty: '自动快照：尚无存档（{min} 分钟周期到点后自动生成）',
+      autoSnapOff: '自动快照：已关闭（设置 agentDiagAutoSnapshotMin 可开启）',
+      autoSnapCorrupt: '{n} 份存档损坏',
+      autoSnapDownload: '下载最新快照',
+      autoSnapTip: '内存态证据（GC/堆趋势、路由热点、慢请求、宿主环、停顿栈、浅文本档案）按周期落盘数据目录 diagnostics/auto/（环形 3 份 + 总量 10MB 上限，逐行脱敏与诊断包同一面，只保存本机不外发）；停顿期间不写盘，恢复后自动补采（1h 限流）。手动导出诊断包默认附带最近一份（导出参数 autoSnapshot=0 可关）；周期经设置 agentDiagAutoSnapshotMin 调整（0=关，改值下一轮生效）',
       footnote: '仅展示最近写入的尾部窗口；完整文件在服务数据目录 logs/ 下按日滚动（诊断包可一次取走全量）',
     },
     // 磁盘水位（P-20261002-12）：面板卡片 + 巡检通知模板（monitor.disk.* 前缀）
@@ -8399,6 +8431,7 @@ export default {
       diagnostics: {
         export: '导出诊断包',
         client_report: '上传浏览器侧诊断报告（系统，纯内存 5 分钟窗）',
+        terminal_events: '上传终端事件取证（系统，纯内存 5 分钟窗）',
       },
       approval: {
         export: '导出裁决历史 CSV',

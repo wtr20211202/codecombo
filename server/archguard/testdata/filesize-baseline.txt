@@ -1,6 +1,6 @@
 # 单文件体量基线：rel\tlines\treason（行）——豁免唯一通道=基线+拆分立项理由
 # 每个条目隐含承诺：该文件拆分收敛另行立项，登记后继续增长会被本测试拦下
-server/agentops/sections_builtin.go	2128	存量遗留，拆分收敛另行立项（P-20261121-2 直通申请到达感知 +3 行；P-20261121-1 访客输入统一收编手册段改写 +10 行：guest-input 开关/批准限定退役/WS 桥键入统一三段，同族能力文档面非新子系统；P-20261122-17 +12 行：owner WS 拒绝码 input_held_by_share 契约与闸自愈说明，同族能力文档面非新子系统）
+server/agentops/sections_builtin.go	2154	存量遗留，拆分收敛另行立项（P-20261121-2 直通申请到达感知 +3 行；P-20261121-1 访客输入统一收编手册段改写 +10 行：guest-input 开关/批准限定退役/WS 桥键入统一三段，同族能力文档面非新子系统；P-20261122-17 +12 行：owner WS 拒绝码 input_held_by_share 契约与闸自愈说明，同族能力文档面非新子系统；P-20261127-6 +26 行：settings 节 agentDiagAutoSnapshotMin 设置键与 auto-snapshots 双端点手册段——自动快照取证面同族能力文档，agent 判读崩溃问题直取快照的操作说明，非新子系统）
 server/api/share/handlers.go	1798	存量遗留，拆分收敛另行立项（P-20261121-1 统一收编收紧：directInput 投影改 guestInput 反向极性、WritableDown 选择性清场注释换新；P-20261122-17 +6 行：ListShares 入口触达 ReconcileGates 自愈对账——管理面唯一列表入口，节流在 Service 内）
 server/api/tools/dsh_test.go	1527	存量遗留，拆分收敛另行立项
 server/share/service.go	1700	存量遗留，拆分收敛另行立项（P-20261118-9 SSE 推流子系统迁 stream.go 后收紧；P-20261120-8 可写视口反喂装配面放宽；P-20261121-2 直通申请广播注入面 +12 行；P-20261121-1 统一收编收紧 1754→1753——WithDirectSink 退役/gates 账本字段一行，路由段 direct/state·input 两行摘除；P-20261122-1 收紧 1753→1700——路径归一/管理面目标探测小工具块整块迁 pathtarget.go 单一职责文件，paste-upload 注册行/频控与广播回调字段/setter 净 +14 行对冲后仍低于基线）

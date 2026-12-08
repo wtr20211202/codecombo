@@ -583,9 +583,16 @@ api.interceptors.response.use(
       useGitFailHintStore().request(action.button.run, pid!)
     }
 
+    // 调用方自处置的预期状态码（P-20261205-1 silentStatuses）：仅对这些状态码抑制
+    // 全局 toast 与 console.error，错误中心照常入账且不标 silent。不用整请求 silent
+    // ——那会把条目标 silent、诊断导出默认滤除 silent 4xx，丢真实故障线索。典型：
+    // 笔记保存 409 notes.conflict 由引擎自处置（假冲突静默自愈 / 真冲突挂冲突条）
+    const callerHandled = Array.isArray(error.config?.silentStatuses)
+      && error.config.silentStatuses.includes(status)
+
     // 弹友好提示（除非 silent）；同文案 5s 窗口去重——服务器重启瞬间多个
     // 并发请求同时失败会叠出一摞相同 toast（错误面板仍全量留痕可查）
-    if (!error.config?.silent && _message && shouldShowToast('api:' + toastText)) {
+    if (!error.config?.silent && !callerHandled && _message && shouldShowToast('api:' + toastText)) {
       _message.error(
         () => h('div', { style: 'display: flex; align-items: center; gap: 12px;' }, [
           h('span', null, toastText),
@@ -645,8 +652,9 @@ api.interceptors.response.use(
 
     // Console 面向开发者排障；silent 调用（存在性探测/批量恢复链等预期失败，
     // 调用方自行处置）不写——404 探测刷 console 会打穿 console-hygiene 零错误
-    // 扫描。错误日志留痕（上方 errorLog.add）不在此列，silent 与否都记账
-    if (!error.config?.silent) console.error('[API Error]', category, status, url, rawMessage)
+    // 扫描。调用方自处置的预期状态码（silentStatuses）同理不写。错误日志留痕
+    // （上方 errorLog.add）不在此列，silent 与否都记账
+    if (!error.config?.silent && !callerHandled) console.error('[API Error]', category, status, url, rawMessage)
     return Promise.reject(new AppError(
       category, rawMessage, status, url, method, error.config?.errorLabel,
       userMessage,

@@ -1081,7 +1081,7 @@ defineExpose({ refreshRoot, expandedDirs, revealFile, startCreateFile: () => sta
     <!-- 标题栏 -->
     <div class="tree-header">
       <span class="tree-title">{{ t('fileTree.title') }}</span>
-      <span class="tree-project">{{ projectStore.currentProject?.name }}</span>
+      <span class="tree-project" :title="projectStore.currentProject?.name">{{ projectStore.currentProject?.name }}</span>
       <div class="tree-actions">
         <button
           class="tree-action-btn"
@@ -1226,7 +1226,6 @@ defineExpose({ refreshRoot, expandedDirs, revealFile, startCreateFile: () => sta
       class="tree-list"
       :class="{ 'is-upload-hover': uploadHover, 'is-moving': moving || batchRenaming }"
       tabindex="0"
-      :title="t('fileTree.f2RenameHint')"
       @contextmenu="handleBackgroundContext"
       @keydown="handleTreeKeydown"
       @paste="handlePasteEvent"
@@ -1363,7 +1362,8 @@ defineExpose({ refreshRoot, expandedDirs, revealFile, startCreateFile: () => sta
                   />
                 </template>
               </span>
-              <span :class="['item-name', file.isDir ? 'is-dir' : '', file.name.startsWith('.') ? 'is-hidden' : '', file.isIgnored ? 'is-ignored' : '']">{{ file.name }}</span>
+              <!-- hover 显全路径（P-20261204-1）辨认 ellipsis 截断全名；原容器级 f2RenameHint title 冒泡抢占已删，F2 登记迁 ShortcutsHelp -->
+              <span :class="['item-name', file.isDir ? 'is-dir' : '', file.name.startsWith('.') ? 'is-hidden' : '', file.isIgnored ? 'is-ignored' : '']" :title="file.path">{{ file.name }}</span>
               <!-- 同名族嵌套角标（P-20261006-21）：主文件行折叠 N 个同名子文件，
                    点击展开/收起（子行紧随其后插入）；click.stop 防触发行点击打开，
                    enter.stop 防冒泡树的 Enter=打开语义（目录驻留徽标同款纪律）。

@@ -207,6 +207,23 @@ func Run(opts Options) {
 	// 增量趋势，纯标准库三平台一致；CLI 采集进程不启动。
 	diagnostics.StartGoRuntime()
 	defer diagnostics.StopGoRuntime()
+	// 自动快照器（P-20261127-6）：内存态证据周期原子落盘 $DATA_DIR/diagnostics/
+	// auto/（环形 3 份+10MB）——崩溃/OOM 后最近一份幸存，导出附带与
+	// /api/system/diagnostics/auto-snapshots 双端点可直取。停顿期间不写盘由
+	// 快照器 tick 新鲜度判据承担；恢复补采（1h 限流）/两路径汇合去重在快照器
+	// 侧收口。CLI 采集进程不启动（同 watchdog 口径：快照描述的是本进程内存态）。
+	// 周期设置 agentDiagAutoSnapshotMin（缺省开 6h，0=关）每轮现读，改值无需重启
+	diagnostics.SetAutoSnapshotPeriodProvider(func() int {
+		if st := store.Get(); st != nil {
+			if sc := st.Settings.Get(); sc != nil {
+				return sc.Server.AgentDiagAutoSnapshotMinOrDefault()
+			}
+		}
+		return config.DefaultAgentDiagAutoSnapshotMin
+	})
+	diagnostics.SetAutoSnapshotSelfCheckProvider(func() any { return system.SelfCheckReport() })
+	diagnostics.StartAutoSnapshot(config.DataDir())
+	defer diagnostics.StopAutoSnapshot()
 	// block/mutex 采样率低速率常开（P-20261126-3 S3）：不装则 deep 档案恒空；
 	// CC_DIAG_PROFILE_RATE=0 全关（装配+登记见 observability.go installDiagProfileRates）。
 	installDiagProfileRates()

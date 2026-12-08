@@ -3,7 +3,8 @@ import { branchApi, projectApi } from '../api/client'
 
 /**
  * CommitsPanel 分支选择器逻辑（自 CommitsPanel.vue 抽出）：
- * 拉取分支+标签 → 构建下拉选项 → 监听外部选中分支变化（uiState 恢复/GitPanel 联动）。
+ * 拉取分支+标签 → 构建下拉选项 → 外部选中分支合法性收敛（沿用合法值/空或非法归一
+ * 当前分支）→ 监听外部选中分支变化（uiState 恢复/GitPanel 联动）。
  */
 export function useBranchSelection(options: {
   currentProjectId: () => string
@@ -29,7 +30,6 @@ export function useBranchSelection(options: {
       const tags: any[] = tagRes.data || []
 
       const current = branches.find((b: any) => b.isCurrent)
-      internalBranch.value = current?.name || ''
 
       const localBranches = branches.filter((b: any) => !b.isRemote)
       const remoteMap = new Map<string, string[]>()
@@ -56,6 +56,19 @@ export function useBranchSelection(options: {
       }
 
       branchOptions.value = opts
+
+      // 挂载归一守卫修正（P-20261130-1-S3）：外部传入的选中分支（props.selectedBranch，
+      // uiState 恢复/GitPanel 树点击）在新拉取的选项中合法 → 沿用而非归一当前分支
+      // ——ConflictView/CommitsPanel v-if/v-else 互斥（冲突进出重挂载）与刷新后，
+      // 无条件归一当前分支会丢失左侧已选分支。空/非法（其他项目残留）仍归一当前
+      // 分支，保留防串写守卫本意。收敛在拉取函数内部：mount/切项目/宿主 refresh
+      // （defineExpose）三入口一次覆盖；watch 本身非 immediate，挂载期不消费已有值
+      const selected = selectedBranch()
+      if (selected && opts.some(o => o.value === selected)) {
+        internalBranch.value = selected
+      } else {
+        internalBranch.value = current?.name || ''
+      }
     } catch {
       // 静默
     } finally {

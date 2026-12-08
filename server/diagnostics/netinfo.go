@@ -181,3 +181,16 @@ func renderNetJSON(n NetInfo) string {
 	}
 	return string(buf) + "\n"
 }
+
+// netinfoStep 编排单元④b（P-20261127-2）：网络面。载荷落黑板 netInfo，
+// 消费方是装配段 state/net.json。
+type netinfoStep struct{}
+
+func (netinfoStep) id() string       { return "netinfo" }
+func (netinfoStep) kind() string     { return "proc" }
+func (netinfoStep) phase() stepPhase { return phaseMain }
+
+func (netinfoStep) run(env *stepEnv) {
+	env.board.netInfo = collectNetInfo(runtimeGOOS(), env.opts.DataDir, env.red, env.opts.Now)
+	env.report.Add(ProbeResult{ID: "proc:net", Kind: "proc", Status: "ok", Note: env.board.netInfo.Reason})
+}

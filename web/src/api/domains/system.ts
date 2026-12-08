@@ -181,6 +181,7 @@ export interface SettingsData {
   hookUrlAllowHosts?: string[] // 入站 Hook URL 动作允许域（P-20261003-164；服务端恒返数组，空 = url 动作整体关闭仅 panel:）
   auditRetentionDays: number  // 审计日志保留天数（P-20261003-123；服务端返回生效值，未配置=默认 30）
   logRetentionDays: number    // 运行日志保留天数（未配置=默认 15）
+  agentDiagAutoSnapshotMin: number // 诊断自动快照周期分钟数（P-20261127-6；未配置=360 默认开，0=显式关；消费面见 diagnosticsApi.autoSnapshots）
   uiSnapshotEnabled: boolean  // 用户 UI 现场上报开关（P-20261004-52；后端未配置时默认开）
   sensitiveExternalWatch: boolean // 敏感文件工作台外写入观测开关（P-20261005-15；后端未配置时默认开）
   previewCompatMode?: boolean // 预览面板同源兼容模式（P-20261019-1；后端未配置时 false = 沙箱隔离）
@@ -348,6 +349,7 @@ export const settingsApi = {
     gitNetworkTimeoutSec?: number // git 网络/重操作类兜底超时秒数（0=默认 900）
     auditRetentionDays?: number // 审计日志保留天数（0=回落默认 30；1~3650 有效）
     logRetentionDays?: number   // 运行日志保留天数（0=回落默认 15；1~3650 有效）
+    agentDiagAutoSnapshotMin?: number // 诊断自动快照周期分钟数（P-20261127-6；省略=不动；0=显式关；1~43200 有效，改值下一轮生效）
     uiSnapshotEnabled?: boolean // 用户 UI 现场上报开关（默认开；关=停止上报+读取查无）
     sensitiveExternalWatch?: boolean // 敏感文件工作台外写入观测开关（P-20261005-15，默认开；关=观测静默即时生效）
     previewCompatMode?: boolean // 预览面板同源兼容模式（P-20261019-1，默认关=沙箱隔离；开=同源直挂，设置页红色警示确认）

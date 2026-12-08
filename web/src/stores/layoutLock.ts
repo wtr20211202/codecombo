@@ -1,6 +1,10 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { createDiscreteApi } from 'naive-ui'
 import { useUIStateStore } from './uiState'
+import { useThemeStore } from './theme'
+import i18n from '../i18n'
+import { shouldShowToast } from '../utils/toastDedupe'
 
 /**
  * 布局锁定（P-20261003-180）：「防误拖」toggle——锁定时分隔条拖拽（侧栏宽/
@@ -22,6 +26,28 @@ import { useUIStateStore } from './uiState'
 export const useLayoutLockStore = defineStore('layoutLock', () => {
   const locked = ref(false)
 
+  // 全局 t 函数（store 在 setup 外，无法用 useI18n composable；notification.ts 同款）
+  const t = (key: string) => i18n.global.t(key) as string
+
+  /** 锁定短路提示 toast（P-20261204-2 S2②，terminal-sessions-warn 同款离散
+   *  message）：锁定拖拽原先是纯静默短路（唯一反馈 = cursor 归位），用户把
+   *  「拖不动」误解为坏了——命中时轻提示一次（shouldShowToast 5s 窗口去重，
+   *  连续误触/多个 handler 先后命中不刷屏）。懒创建：模块在 jsdom 单测加载，
+   *  离散 API 延迟到首次真正提示时才建 */
+  let lockedDragMessage: ReturnType<typeof createDiscreteApi<'message'>>['message'] | null = null
+  function lockedDragToast() {
+    if (!lockedDragMessage) {
+      const themeStore = useThemeStore()
+      lockedDragMessage = createDiscreteApi(['message'], {
+        configProviderProps: computed(() => ({
+          theme: themeStore.naiveTheme,
+          themeOverrides: themeStore.naiveOverrides,
+        })),
+      }).message
+    }
+    return lockedDragMessage
+  }
+
   /** 锁定态落盘（键级补丁只动 layoutLock 字段；失败静默——会话内仍生效，
    *  下次 toggle 重试，dshConsole 开关同款容错） */
   async function persist() {
@@ -41,10 +67,17 @@ export const useLayoutLockStore = defineStore('layoutLock', () => {
 
   /** 拖拽类 handler 统一短路入口：锁定时取消事件默认行为并返回 true，调用方
    *  据此提前 return。HTML5 dragstart 上 preventDefault = 整个拖拽不启动（无
-   *  拖影、不触发 dragover/drop）；mousedown 上则阻断文本选择副作用 */
+   *  拖影、不触发 dragover/drop）；mousedown 上则阻断文本选择副作用。
+   *  短路同时轻提示（P-20261204-2 S2②）——提示面故障不得影响短路主链路，
+   *  try/catch 包裹且在 preventDefault 之后 */
   function interceptDrag(e?: { preventDefault(): void }): boolean {
     if (!locked.value) return false
     e?.preventDefault()
+    if (shouldShowToast('layoutLockedDrag')) {
+      try {
+        lockedDragToast()?.warning(t('layout.layoutLockedDragToast'))
+      } catch { /* silent-by-design: 反馈面故障不影响短路语义 */ }
+    }
     return true
   }
 

@@ -44,7 +44,9 @@ const props = defineProps<{
     resizeTerminal: (id: string, rows: number, cols: number, silent?: boolean) => void
     /** 显示失步权威重绘（tmux refresh-client，native 服务端 no-op） */
     redrawTerminal: (id: string) => void
-    setPaneRef: (paneId: string, el: unknown) => void
+    /** token 化 pane 登记回调（P-20261127-4 竞态修复，所有权比对见
+     *  createPaneRefRegistry 头注） */
+    paneRefFn: (paneId: string) => (el: unknown) => void
     secondaryPaneRefFn: (tab: TermTab) => (el: unknown) => void
     handlePaneClick: (tab: TermTab, paneId: string) => void
     /** 键盘切换 pane（P-20261004-111）：按键 pane 所在 tab 双 pane 互切。返回
@@ -239,7 +241,7 @@ onBeforeUnmount(() => {
       <TerminalPane
         v-if="!props.suspendedIds?.has(tab.id)"
         v-show="!isPaneHidden(tab, tab.id)"
-        :ref="(el: unknown) => h.setPaneRef(tab.id, el)"
+        :ref="h.paneRefFn(tab.id)"
         :session-id="tab.id"
         :ws-url-factory="h.getTerminalWsUrl"
         :upload-paste="h.uploadPaste"

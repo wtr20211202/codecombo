@@ -286,6 +286,42 @@ func TestMasker_SGRAdjacentBoundary(t *testing.T) {
 	}
 }
 
+// 直播种子形态（P-20261207-1）：CUP/备屏序列夹行（`\x1b[24;80H`、
+// `\x1b[?1049h\x1b[H\x1b[2J`）不破坏遮蔽——种子行恒以 CRLF 收尾后才接定位序列
+// （合成器形态保证，terminal.ComposeAttachSeed），值先被换行终结、序列逐字节
+// 透传保真、序列完成后视作词边界（紧随其后的赋值键名照常命中）。
+// 分片边界刻意落在 CSI 参数中段（流式跟踪态跨 Write 持续）。
+// 已知边界（与本用例无关、不改行为）：裸值后无空白直接贴 ESC 序列时，序列字节
+// 按值字符语义吞进候选（isAssignValueByte 控制字节=值字符，与全量正则同语义）
+// ——种子行尾恒有 CRLF，此形态不出现在种子面
+func TestMasker_CUPSeedInterleave(t *testing.T) {
+	m := NewMasker()
+	var out bytes.Buffer
+	for _, part := range []string{
+		"password=hunter2\r\n\x1b[", // 分片切进 CUP 参数段
+		"24;80Hrow-two password=hu", // CUP 收尾紧贴下一行赋值键名（序列完成=词边界）
+		"nter3\r\n\x1b[?1049h\x1b[", // 值 CRLF 收尾后接 1049 备屏头，分片切进参数段
+		"H\x1b[2Jpassword=hunter4\r\n\x1b[1;1H",
+	} {
+		out.Write(m.Write([]byte(part)))
+	}
+	out.Write(m.Flush())
+	got := out.String()
+	for _, secret := range []string{"hunter2", "hunter3", "hunter4"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("secret %q leaked past masker: %q", secret, got)
+		}
+	}
+	if n := strings.Count(got, "password="+tokenMask); n != 3 {
+		t.Fatalf("masked forms = %d, want 3: %q", n, got)
+	}
+	for _, seq := range []string{"\x1b[24;80H", "\x1b[?1049h\x1b[H\x1b[2J", "\x1b[1;1H", "\r\n"} {
+		if !strings.Contains(got, seq) {
+			t.Fatalf("VT sequence %q damaged through masker: %q", seq, got)
+		}
+	}
+}
+
 // 云密钥（模式③）：AKIA/ASIA + 16 位大写数字整段替换；长度/大小写/边界
 // 不符不误伤；证伪候选逐字节原样还原（不损坏证据）
 func TestMasker_CloudKeyMasked(t *testing.T) {

@@ -130,8 +130,17 @@ export function useLayoutKeyboard(deps: {
       run: () => deps.createNewTerminal(),
       shiftedKeyTolerant: true,
     },
-    // Ctrl/Cmd+` 切换终端面板
-    { action: 'toggleTerminal', run: () => deps.toggleTerminalPanel(), shiftTolerant: true },
+    // Ctrl/Cmd+` 三态终端键（P-20261127-4）：未开→开面板+聚焦活动 pane、已开未聚焦
+    // →只聚焦不关（对标 VS Code/JetBrains「去终端」惯例）、已聚焦→收回面板
+    // （三态判定实现在 useLayoutShell.toggleTerminalPanel）。遮挡态让位（P-20261127-4
+    // 评审 A3）：弹窗/浮出层在场（Esc 链 hasBlockingOverlay 同款 DOM 存在性判定）
+    // 时本键位不动作——防把焦点拽进遮挡层后面的面板；veto 语义 = 整段返回不消费
+    {
+      action: 'toggleTerminal',
+      run: () => deps.toggleTerminalPanel(),
+      veto: () => hasBlockingOverlay(),
+      shiftTolerant: true,
+    },
     // Ctrl/Cmd+Shift+V 切换端口预览面板（P-20261002-69：对标 VS Code markdown
     // 预览键位直觉；toggle 语义与终端键对齐——未开或非 preview 则开面板并落
     // preview tab，已是 preview 态则收起）

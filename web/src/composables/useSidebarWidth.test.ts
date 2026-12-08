@@ -94,3 +94,145 @@ describe('useSidebarWidth（拖拽 + 宽度记忆 + 钳制 + 复位/微调）', 
     expect(f.width.value).toBe(260)
   })
 })
+
+// ============== 拖拽健壮性（P-20261204-2：capture/pointercancel/blur/边界反馈） ==============
+
+/** 事件对象可挂 pointerId/currentTarget 的 pointer 事件（jsdom 无 PointerEvent） */
+function pointerEvt(type: string, x: number, opts: { pointerId?: number; currentTarget?: Element } = {}): PointerEvent {
+  const ev = new MouseEvent(type, { button: 0, clientX: x }) as unknown as PointerEvent
+  if (opts.pointerId !== undefined) (ev as unknown as { pointerId: number }).pointerId = opts.pointerId
+  if (opts.currentTarget) Object.defineProperty(ev, 'currentTarget', { value: opts.currentTarget, configurable: true })
+  return ev
+}
+
+/** setPointerCapture/releasePointerCapture 桩（jsdom 无捕获 API 时按缺省态还原） */
+function stubCapture() {
+  const proto = Element.prototype as unknown as Record<string, unknown>
+  const origSet = proto.setPointerCapture
+  const origRel = proto.releasePointerCapture
+  const setCap = vi.fn()
+  const relCap = vi.fn()
+  proto.setPointerCapture = setCap
+  proto.releasePointerCapture = relCap
+  return {
+    setCap,
+    relCap,
+    restore() {
+      if (origSet === undefined) delete proto.setPointerCapture
+      else proto.setPointerCapture = origSet
+      if (origRel === undefined) delete proto.releasePointerCapture
+      else proto.releasePointerCapture = origRel
+    },
+  }
+}
+
+describe('useSidebarWidth 拖拽健壮性（P-20261204-2）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+    document.body.style.userSelect = ''
+  })
+
+  it('down 时对把手 setPointerCapture、up 显式 release（指针捕获链）', () => {
+    const cap = stubCapture()
+    try {
+      const f = make()
+      const el = document.createElement('div')
+      f.onResizeDown(pointerEvt('pointerdown', 500, { pointerId: 7, currentTarget: el }))
+      expect(cap.setCap).toHaveBeenCalledWith(7)
+      window.dispatchEvent(pointerEvt('pointermove', 640))
+      window.dispatchEvent(pointerEvt('pointerup', 640))
+      expect(cap.relCap).toHaveBeenCalledWith(7)
+      expect(f.resizing.value).toBe(false)
+    } finally {
+      cap.restore()
+    }
+  })
+
+  it('环境缺捕获 API（jsdom 现状）down 不炸，window 级监听照常拖拽', () => {
+    const proto = Element.prototype as unknown as Record<string, unknown>
+    const orig = proto.setPointerCapture
+    delete proto.setPointerCapture
+    try {
+      const f = make()
+      const el = document.createElement('div')
+      f.onResizeDown(pointerEvt('pointerdown', 500, { pointerId: 1, currentTarget: el }))
+      window.dispatchEvent(pointerEvt('pointermove', 640))
+      window.dispatchEvent(pointerEvt('pointerup', 640))
+      expect(f.width.value).toBe(400)
+    } finally {
+      if (orig !== undefined) proto.setPointerCapture = orig
+    }
+  })
+
+  it('setPointerCapture 抛错（pointerId 失活 NotFoundError）不阻断拖拽主链路', () => {
+    const proto = Element.prototype as unknown as Record<string, unknown>
+    const orig = proto.setPointerCapture
+    proto.setPointerCapture = () => {
+      throw new DOMException('NotFoundError', 'NotFoundError')
+    }
+    try {
+      const f = make()
+      const el = document.createElement('div')
+      f.onResizeDown(pointerEvt('pointerdown', 500, { pointerId: 9, currentTarget: el }))
+      window.dispatchEvent(pointerEvt('pointermove', 640))
+      window.dispatchEvent(pointerEvt('pointerup', 640))
+      expect(f.width.value).toBe(400)
+    } finally {
+      if (orig === undefined) delete proto.setPointerCapture
+      else proto.setPointerCapture = orig
+    }
+  })
+
+  it('pointercancel（触屏手势接管）统一 teardown：拖拽态清零+选择抑制恢复+后续 move 不跟随', () => {
+    const f = make()
+    f.onResizeDown(pointerEvt('pointerdown', 500))
+    window.dispatchEvent(pointerEvt('pointermove', 600))
+    expect(f.width.value).toBe(360)
+    window.dispatchEvent(pointerEvt('pointercancel', 600))
+    expect(f.resizing.value).toBe(false)
+    expect(f.atClampEdge.value).toBe('none')
+    expect(document.body.style.userSelect).toBe('')
+    window.dispatchEvent(pointerEvt('pointermove', 700))
+    expect(f.width.value).toBe(360)
+  })
+
+  it('window blur 兜底 teardown（Alt-Tab/窗外失焦不粘滞）', () => {
+    const f = make()
+    f.onResizeDown(pointerEvt('pointerdown', 500))
+    window.dispatchEvent(new Event('blur'))
+    expect(f.resizing.value).toBe(false)
+    expect(document.body.style.userSelect).toBe('')
+    window.dispatchEvent(pointerEvt('pointermove', 700))
+    expect(f.width.value).toBe(260)
+  })
+
+  it('dispose 摘除 pointercancel/blur 兜底监听（卸载后事件不触拖拽链）', () => {
+    const f = make()
+    f.onResizeDown(pointerEvt('pointerdown', 500))
+    f.dispose()
+    expect(document.body.style.userSelect).toBe('')
+    // dispose 后再派发兜底事件：drag 已清空，链路为无害空操作
+    expect(() => {
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(pointerEvt('pointercancel', 640))
+    }).not.toThrow()
+    expect(f.resizing.value).toBe(false)
+    expect(f.width.value).toBe(260)
+  })
+
+  it('atClampEdge：越 max 置 max、回入区间归 none、越 min 置 min、松开复位', () => {
+    const f = make()
+    f.onResizeDown(pointerEvt('pointerdown', 500)) // w=260
+    window.dispatchEvent(pointerEvt('pointermove', 800)) // raw 560 > 480
+    expect(f.width.value).toBe(480)
+    expect(f.atClampEdge.value).toBe('max')
+    window.dispatchEvent(pointerEvt('pointermove', 600)) // raw 360 回入区间
+    expect(f.atClampEdge.value).toBe('none')
+    window.dispatchEvent(pointerEvt('pointermove', 200)) // raw -40 < 200
+    expect(f.width.value).toBe(200)
+    expect(f.atClampEdge.value).toBe('min')
+    window.dispatchEvent(pointerEvt('pointerup', 200))
+    expect(f.atClampEdge.value).toBe('none')
+  })
+})

@@ -180,8 +180,11 @@ func GetSettings(c *gin.Context) {
 			"gitNetworkTimeoutSec":    cfg.Server.GitNetworkTimeoutSec,
 			"auditRetentionDays":      cfg.Server.AuditRetentionDaysOrDefault(),
 			"logRetentionDays":        cfg.Server.LogRetentionDaysOrDefault(),
-			"uiSnapshotEnabled":       cfg.Server.UISnapshotEnabledOrDefault(),
-			"sensitiveExternalWatch":  cfg.Server.SensitiveExternalWatchOrDefault(),
+			// 诊断自动快照周期分钟数（P-20261127-6）：0=关；生效值见
+			// GET /api/system/diagnostics/auto-snapshots（快照器运行态+盘面清单）
+			"agentDiagAutoSnapshotMin": cfg.Server.AgentDiagAutoSnapshotMinOrDefault(),
+			"uiSnapshotEnabled":        cfg.Server.UISnapshotEnabledOrDefault(),
+			"sensitiveExternalWatch":   cfg.Server.SensitiveExternalWatchOrDefault(),
 			// 预览面板同源兼容模式（P-20261019-1）：false（缺省，存量配置零迁移）
 			// = 预览 iframe 沙箱隔离；agent 可经本键查询/惯例化调整当前档位
 			"previewCompatMode":  cfg.Server.PreviewCompatModeOrDefault(),
@@ -383,8 +386,11 @@ func UpdateSettings(c *gin.Context) {
 		GitNetworkTimeoutSec    *int      `json:"gitNetworkTimeoutSec"`
 		AuditRetentionDays      *int      `json:"auditRetentionDays"`
 		LogRetentionDays        *int      `json:"logRetentionDays"`
-		UISnapshotEnabled       *bool     `json:"uiSnapshotEnabled"`
-		SensitiveExternalWatch  *bool     `json:"sensitiveExternalWatch"`
+		// AgentDiagAutoSnapshotMin 诊断自动快照周期分钟数（P-20261127-6）：
+		// 省略 = 不动；0 = 显式关；1~43200 有效。生效即时（快照器每轮现读）
+		AgentDiagAutoSnapshotMin *int  `json:"agentDiagAutoSnapshotMin"`
+		UISnapshotEnabled        *bool `json:"uiSnapshotEnabled"`
+		SensitiveExternalWatch   *bool `json:"sensitiveExternalWatch"`
 		// PreviewCompatMode 预览面板同源兼容模式（P-20261019-1）：指针直接透传
 		//（nil=不动，保持原值/默认关=沙箱隔离）。开启是安全姿态降级（预览内容
 		// 获得本应用权限），前端设置页承担红色警示确认面，服务端照实落盘
@@ -778,6 +784,17 @@ func UpdateSettings(c *gin.Context) {
 			return
 		}
 		cfg.Server.LogRetentionDays = *req.LogRetentionDays
+	}
+	// 诊断自动快照周期（P-20261127-6）：0 = 显式关；1~43200 有效；越界拒绝。
+	// nil = 不动（指针透传保留「未配置=默认开 6h」与「显式 0=关」的区分——
+	// 裸 int 会把旧配置缺字段误读成关）。生效即时：快照器每轮调度现读配置
+	if req.AgentDiagAutoSnapshotMin != nil {
+		if !config.AgentDiagAutoSnapshotMinValid(*req.AgentDiagAutoSnapshotMin) {
+			shared.Error(c, http.StatusBadRequest, "Settings operation failed",
+				fmt.Errorf("agentDiagAutoSnapshotMin out of range (0 or 1-%d): %d", config.MaxAgentDiagAutoSnapshotMin, *req.AgentDiagAutoSnapshotMin))
+			return
+		}
+		cfg.Server.AgentDiagAutoSnapshotMin = req.AgentDiagAutoSnapshotMin
 	}
 	// 用户 UI 现场上报开关（P-20261004-52）：指针直接透传（nil=不动，保持原值/
 	// 默认开）。双侧即时生效：上报侧经 settings.changed 广播重读停发，读取侧

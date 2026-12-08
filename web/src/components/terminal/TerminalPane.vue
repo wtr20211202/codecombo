@@ -38,6 +38,12 @@ import {
 import { impactOf } from '../../utils/commandRisk'
 import { terminalApi, type TerminalRiskMatch } from '../../api/domains/terminal'
 import { forceTerminalScrollResync } from '../../utils/terminalScrollResync'
+import { recordTerminalEvent } from '../../utils/terminalEventRing'
+import {
+  shouldSkipVisibilityHeal,
+  healRectEquals,
+  type VisibilityHealGuardState,
+} from '../../utils/terminalVisibilityHealGuard'
 import { hasBlockingOverlay } from '../../utils/overlayGuard'
 import { flattenSelectionForPaste } from '../../utils/selectionDrag'
 import './terminal-pane.css'
@@ -273,6 +279,9 @@ let visibilityHealer: IntersectionObserver | null = null
 // 处理（fail-open = 旧直写行为）；IO 只在阈值跨越时 fire，v-show display 切换
 // 必触发（含底部面板折叠 / 浏览器窗口最小化等祖先级隐藏）
 const paneVisible = ref(true)
+// 可见性自愈去重状态（P-20261207-2 S3①）：每 pane 一份；判定纯函数在
+// terminalVisibilityHealGuard（四条全满足才跳，任一不满足全链照旧）
+const healGuardState: VisibilityHealGuardState = { lastHealAt: 0, lastRect: null }
 
 const session = useTerminalSession({
   sessionId: props.sessionId,
@@ -302,8 +311,13 @@ const session = useTerminalSession({
   // 只读观察锁（P-20261003-91）：onData 硬闸现场读取，切换即时生效
   isInputLocked: () => inputLocked.value,
   // 写链路背压风暴落定自愈的权威重绘（P-20261004-47）：与可见性自愈同一条
-  // redrawCall——tmux 会话 refresh-client 重发整屏，native 服务端 no-op
-  redrawCall: (id) => props.redrawCall?.(id),
+  // redrawCall——tmux 会话 refresh-client 重发整屏，native 服务端 no-op。
+  // 重绘入环（P-20261207-2 S1）：整屏重发是整面闪的候选闪源，频次与触发源
+  // （fit/自愈/风暴）在环内并排可判
+  redrawCall: (id) => {
+    recordTerminalEvent('redrawCall', id)
+    props.redrawCall?.(id)
+  },
   // 隐藏 pane 写入延迟（P-20261004-46）：现场读 IO 跟踪的可见性，切换即时生效
   isVisible: () => paneVisible.value,
   // 高危命令粘贴预检（P-20261005-191）：onData 收口处命中预筛的 chunk 由闸门
@@ -332,18 +346,43 @@ onMounted(() => {
       if (!entry.isIntersecting) continue
       // LRU 驱逐恢复（P-20261007-21）：重见时实例不在场（已被预算释放），
       // 走 connect 重建——makeTerminalWs + 服务端 scrollback 重放，与网络
-      // 断线重连同码路径；重放期短暂空白 + connecting spinner 既有语义
+      // 断线重连同码路径；重放期短暂空白 + connecting spinner 既有语义。
+      // remounted 记账（P-20261203-3）：本轮重见是否走了重挂链——只有它需要
+      // 补焦点（见下方 RAF 内 focus），寻常可见性翻转（面板开合/切 tab 回来
+      // 实例还在）不抢用户当前焦点
+      let remounted = false
       if (containerRef.value && !termInstances.get(props.sessionId)) {
         session.connect(containerRef.value)
+        remounted = true
       }
       // 隐藏期间积压的输出帧先重放落屏（P-20261004-46）：挂写链尾与在途消息
       // 串行，随后的 fit/refresh/权威重绘自愈链照常——重放字节经 xterm 自身
-      // 渲染管线出画，与自愈无竞态
+      // 渲染管线出画，与自愈无竞态。
+      // 积压字节数在 flush 调用前取样（P-20261207-2 S3①）：这就是「隐藏期有
+      // 回放」的权威读数，flush 后再读恒为 0——时序错读会吞掉必要自愈
+      const healPendingBytes = session.pendingWriteBytes()
       session.flushPendingWrites()
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           const inst = termInstances.get(props.sessionId)
           if (!inst || !containerRef.value) return
+          // 去重守卫（P-20261207-2 S3①）：四条全满足才跳（几何相等 + 窗内 +
+          // 零积压 + 非重挂）——skipped 亦记账（S1 visibilityHeal detail），
+          // 跳错可考
+          const rect = containerRef.value.getBoundingClientRect()
+          const geomSame = !!healGuardState.lastRect
+            && healRectEquals(rect, healGuardState.lastRect)
+          if (shouldSkipVisibilityHeal({ now: Date.now(), rect, state: healGuardState, pendingBytes: healPendingBytes, remounted })) {
+            recordTerminalEvent('visibilityHeal', props.sessionId, 'skipped pendingBytes=0 geom=same')
+            return
+          }
+          recordTerminalEvent(
+            'visibilityHeal',
+            props.sessionId,
+            `applied pendingBytes=${healPendingBytes} geom=${geomSame ? 'same' : 'changed'}${remounted ? ' remount=1' : ''}`,
+          )
+          healGuardState.lastHealAt = Date.now()
+          healGuardState.lastRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
           safeFit(inst.fit, containerRef.value)
           try {
             inst.term.refresh(0, Math.max(inst.term.rows - 1, 0))
@@ -351,6 +390,13 @@ onMounted(() => {
           // 滚动区重同步：可见性恢复不会触发尺寸重算（FitAddon 同尺寸空转、
           // refresh 只重绘行），抖动 resize 是与窗口 resize 等效的编程自愈
           forceTerminalScrollResync(inst.term)
+          // 焦点链补全（P-20261203-3，LRU 重挂恢复）：宿主 selectTab 的
+          // nextTick focus 在「实例不在场」窗口永远落空（IO 重挂晚于
+          // nextTick），重挂后焦点留在 tab 按钮/文档——症状恰是「画面有
+          // 内容、键入零反应零报错」的切回无响应。active 门控防 split 副
+          // pane 重挂抢主 pane 焦点；会话管理宿主不传 active（缺省 true），
+          // 重挂者即用户正切向的选中会话，补焦即用户意图
+          if (remounted && props.active) inst.term.focus()
           // 权威重绘收尾：本地 buffer refresh 只能修渲染层失步，tmux 会话的
           // 服务端网格才是事实源——隐藏期间的会话输出、历史 resize 竞态残留
           // 都由 refresh-client 重发整屏治愈（native 后端服务端 no-op）
@@ -623,6 +669,9 @@ function clear(): void {
 function fit(deep = false): void {
   const inst = termInstances.get(props.sessionId)
   if (!inst || !containerRef.value) return
+  // 深度刷新入环（P-20261207-2 S1）：右键刷新/重绘按钮等用户意图的治愈时刻
+  // 含抖动 resize + 整屏重绘，是渲染侧闪源候选之一
+  if (deep) recordTerminalEvent('fitDeep', props.sessionId)
   safeFit(inst.fit, containerRef.value)
   try {
     inst.term.refresh(0, Math.max(inst.term.rows - 1, 0))

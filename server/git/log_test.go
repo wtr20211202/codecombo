@@ -53,7 +53,7 @@ func searchRepoFixture(t *testing.T) string {
 func TestSearchLogContent(t *testing.T) {
 	repo := searchRepoFixture(t)
 
-	got, err := SearchLog(repo, "ALPHA", 0)
+	got, err := SearchLog(repo, "ALPHA", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestSearchLogContent(t *testing.T) {
 	}
 
 	// 正则元字符按字面：fix: 不应被解析为重复正则
-	got, err = SearchLog(repo, "fix:", 0)
+	got, err = SearchLog(repo, "fix:", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestSearchLogContent(t *testing.T) {
 // SearchLog id 模糊：hash 片段（子串、大小写不敏感）命中；与内容命中合并去重
 func TestSearchLogByHash(t *testing.T) {
 	repo := searchRepoFixture(t)
-	all, err := SearchLog(repo, "e", 0) // 任意内容，只为拿全部 hash
+	all, err := SearchLog(repo, "e", 0, "") // 任意内容，只为拿全部 hash
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +84,96 @@ func TestSearchLogByHash(t *testing.T) {
 	target := all[1].Hash
 	frag := strings.ToUpper(target[2:9]) // hash 中段子串（7 位），大写
 
-	got, err := SearchLog(repo, frag, 0)
+	got, err := SearchLog(repo, frag, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].Hash != target {
 		t.Fatalf("hash fragment search want %s got %v", target, commitsHashes(got))
+	}
+}
+
+// SearchLog branch 参数按分支收窄（P-20261130-1-S1）：两分支各自独有提交，按
+// 分支搜只回该分支；不传（空串）回归 --all 全分支既有行为；hash 片段扫描链随
+// branch 同步收窄（跨分支 hash 不混入分支模式结果）；含斜杠分支名（origin/x
+// 同形）走单元素 argv，与 GetLog 的 branch 参数面一致
+func TestSearchLogBranchScoped(t *testing.T) {
+	repo := searchRepoFixture(t)
+	must := func(args ...string) string {
+		out, err := execGit(repo, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	origBranch := strings.TrimSpace(must("symbolic-ref", "--short", "HEAD"))
+	// feature/scope 分支（斜杠名）加独有提交后切回原分支
+	must("checkout", "-q", "-b", "feature/scope")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("four\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	must("add", ".")
+	must("commit", "-q", "-m", "feat: gamma feature-only")
+	featureHash := strings.TrimSpace(must("rev-parse", "HEAD"))
+	featureFrag := featureHash[:10]
+	must("checkout", "-q", origBranch)
+
+	// 分支收窄：feature/scope 搜得到独有提交，原分支搜不到；反之亦然
+	got, err := SearchLog(repo, "gamma feature-only", 0, "feature/scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Hash != featureHash {
+		t.Fatalf("branch search want feature commit, got %v", commitsHashes(got))
+	}
+	got, err = SearchLog(repo, "gamma feature-only", 0, origBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("branch-scoped search must exclude other branch's commit, got %v", commitsHashes(got))
+	}
+	got, err = SearchLog(repo, "alpha widget", 0, "feature/scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 分支收窄按 git 可达性语义：fixture 基座提交是 feature/scope 的祖先（分支点
+	// 之前的历史共享），在该分支模式可见属正确行为——「独有提交」才被排除
+	if len(got) != 1 {
+		t.Fatalf("branch history includes shared ancestors, got %v", commitsHashes(got))
+	}
+
+	// 不传 branch 回归 --all：两分支提交都可见
+	got, err = SearchLog(repo, "gamma feature-only", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("empty branch must keep --all semantics, got %v", commitsHashes(got))
+	}
+
+	// hash 片段扫描链随 branch 收窄：feature 独有提交的 hash 在原分支模式搜不到，
+	// 全分支与 feature 分支模式搜得到
+	got, err = SearchLog(repo, featureFrag, 0, origBranch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("hash scan must narrow with branch, got %v", commitsHashes(got))
+	}
+	got, err = SearchLog(repo, featureFrag, 0, "feature/scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Hash != featureHash {
+		t.Fatalf("hash fragment on owning branch want %s got %v", featureHash, commitsHashes(got))
+	}
+	got, err = SearchLog(repo, featureFrag, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("hash fragment with empty branch must keep --all, got %v", commitsHashes(got))
 	}
 }
 

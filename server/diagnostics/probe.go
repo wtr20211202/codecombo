@@ -66,9 +66,18 @@ var probeDerivedFiles = []string{
 	// 5 分钟会话窗内有报告才入包——前端点导出时自动 POST，P-20261127-1），
 	// 缺席缘由见 manifest 的 reason 字段
 	"state/browser.json",
+	// P-20261207-3：终端事件取证是条件性条目（导出参数 terminalEvents=1 且
+	// 5 分钟会话窗内有同 sid 载荷才入包——前端「导出诊断包」同批双 POST 的
+	// 第二腿；缺 cookie/过期/前端未发本腿/经 /proxy 形态 fail-closed 均如实
+	// absent），缺席缘由见 manifest 的 reason 字段
+	"state/terminal-events.json",
 	// goroutine 栈按停顿事件动态出现（state/goroutine-stalls-NN.txt），不列固定项
 	"state/goruntime.json", "state/routes.json",
 	"profiles/heap", "profiles/goroutine", "profiles/block", "profiles/mutex",
+	// P-20261127-6：自动快照附带是条件性条目（导出参数 autoSnapshot=0 显式关；
+	// 盘上无快照=新装/刚开启/功能关，坏文件/超 8MiB 附带上限也如实 absent），
+	// 缺席缘由见 manifest 的 reason 字段
+	"auto/latest-snapshot.json",
 }
 
 // Probe 轻量体量预览（stat + 截断决策；不读日志内容、不起子进程）
@@ -123,5 +132,13 @@ func Probe(opts Options) (*ProbeReport, error) {
 	// 是否真入包由导出请求的 ?clientReport=1 参数 + 会话窗决定——这里只声明条件性，
 	// 让 reader 不把「derivedFiles 里有它」误读成「包里必有」
 	rep.Notes = append(rep.Notes, "state/browser.json is a CONDITIONAL derived entry: packed only when the export request carries ?clientReport=1 (the web UI POSTs a fresh browser snapshot automatically on export click) and a report is present in the 5-minute session window (absence reason lives in the manifest)")
+	// P-20261207-3 条件性条目注记：终端事件取证与 browser.json 同族三态，但
+	// 可读窗语义不同——它是浏览器导出后 5min 内存窗（需浏览器先 POST 一次），
+	// 非周期落盘任意时刻可读；探针不携带 cookie 上下文，只声明条件性
+	rep.Notes = append(rep.Notes, "state/terminal-events.json is a CONDITIONAL derived entry: packed only when the export request carries ?terminalEvents=1 and a pane-level terminal-event ring was POSTed within the same 5-minute session window (the web UI POSTs it in the same batch as the browser snapshot on export click); unlike auto/latest-snapshot.json it is a memory-only window, NOT periodic on-disk state (absence reason lives in the manifest)")
+	// P-20261127-6 条件性条目注记：自动快照附带默认开（周期落盘的内存态证据
+	// 环），autoSnapshot=0 显式关；盘上无快照（新装/刚开启/周期设 0）或最近
+	// 一份损坏/超 8MiB 附带上限时如实 absent——缘由在 manifest reason 字段
+	rep.Notes = append(rep.Notes, "auto/latest-snapshot.json is a CONDITIONAL derived entry: the latest periodic auto-snapshot is attached by default (autoSnapshot=0 opts out); absent when none exists on disk yet, or when the newest file is corrupt / above the attach cap (reason lives in the manifest)")
 	return rep, nil
 }

@@ -92,6 +92,44 @@ export function disposeInstance(tabId: string, ownerTerm?: Terminal): void {
   termInstances.delete(tabId)
 }
 
+// ============== pane 组件引用登记（paneRefs）==============
+// TerminalPane 组件实例按 paneId 登记，宿主动作（右键菜单/工具栏/AI 插入/Ctrl+`
+// 聚焦活动 pane 等）经此下发。登记走 token 化 refFn，空摘（ref(null)）按令牌比对：
+// 分屏 secondary 的创建广播先于 panes 归属到达时，useTerminalTabSync 对账把该
+// 会话追加成 ghost tab（当时不知 panes 归属，splitTab 注释在案），ghost 短暂挂载
+// 同会话 pane 后随归属明确被摘除——keyed diff 的摘除序晚于活跃 tab 布局里真身
+// pane 的注册，ghost 卸载的 ref(null) 若无条件按 key 摘账会误删真身登记，paneRefs
+// 对该 pane 从此缺账（右键/工具栏/AI 插入/聚焦等全体消费者对该 pane 失明）。
+// 与 disposeInstance 的 ownerTerm 守卫同款纪律：空摘仅认最后一次 set 的令牌
+export interface PaneRefRegistry<T> {
+  /** 登记表本体（Map 视图）：既有 `.get(id)` 消费面零改动；写路径只经 refFn */
+  refs: Map<string, T>
+  /** token 化 ref 回调（模板 :ref 绑定用）：Vue 对身份变化的函数 ref 按
+   *  旧(null)+新(el) 成对回调，令牌比对使陈旧闭包的 null 摘不掉新登记 */
+  refFn: (paneId: string) => (el: unknown) => void
+}
+
+export function createPaneRefRegistry<T>(): PaneRefRegistry<T> {
+  const refs = new Map<string, T>()
+  // 令牌表与 refs 同步增删（size 恒等），无界增长不成立
+  const tokens = new Map<string, object>()
+  return {
+    refs,
+    refFn: (paneId) => {
+      const token = {}
+      return (el) => {
+        if (el) {
+          refs.set(paneId, el as T)
+          tokens.set(paneId, token)
+        } else if (tokens.get(paneId) === token) {
+          refs.delete(paneId)
+          tokens.delete(paneId)
+        }
+      }
+    },
+  }
+}
+
 // 字体大小 / 主题变化的同步：监听 store，遍历所有实例更新
 // 由 useTerminalInstances 工厂在 setup 时调用，自动随组件卸载清理 watch
 export function useTerminalInstances() {

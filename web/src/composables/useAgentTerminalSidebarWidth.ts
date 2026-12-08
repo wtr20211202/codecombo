@@ -23,6 +23,7 @@ export function useAgentTerminalSidebarWidth(options: { onResizeEnd?: () => void
   return {
     sidebarWidth: rz.width,
     sideResizing: rz.resizing,
+    atClampEdge: rz.atClampEdge,
     loadSidebarWidth: rz.load,
     onSidebarResizeDown: rz.onResizeDown,
     dispose: rz.dispose,

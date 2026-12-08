@@ -9,7 +9,13 @@ import { useI18n } from './useI18n'
 import {
   createNotesConflictResolvers, type NoteSaveState, type NotesConflictState,
 } from './useNotesConflicts'
+import {
+  clearUnconfirmed, createNotesSaveLane,
+  type NotesConflictPayload, type NotesSaveBody, type NotesUnconfirmedRing,
+} from './useNotesSaveLane'
+import { createNotesAutoMerge } from './useNotesAutoMerge'
 import { NOTES_EXTERNAL_UPDATE, type NotesExternalUpdateDetail } from '../utils/opsEvents'
+import { shouldShowToast } from '../utils/toastDedupe'
 
 /**
  * 笔记库数据面状态机（P-20261107-2 多篇 → P-20261107-5 作用域绑定 →
@@ -28,6 +34,22 @@ import { NOTES_EXTERNAL_UPDATE, type NotesExternalUpdateDetail } from '../utils/
  * 服务端版本），409 不静默覆盖——冲突态挂起，由面板冲突条三动作裁决
  * （用我的覆盖 / 载入服务端版本 / 另存为新篇）。丢失上界诚实声明 = 防抖窗
  * （800ms），不承诺断电零丢失（beforeunload keepalive fetch 尽力而为）。
+ *
+ * 保存串行车道与 409 自冲突自愈（P-20261205-1）：带基准的内容 PUT（flushSave /
+ * renameNote）全部进 useNotesSaveLane 的 per-note 车道——同篇任一时刻至多一发在途，
+ * 忙时登记 trailing 挂到在途链之后；409 先分类（本窗某一发的回声 / 仅元数据被推进
+ * = 假冲突静默重基重试），真冲突才挂冲突条。冲突动作①「用我的覆盖」与 beforeunload
+ * keepalive fetch 刻意留在车道外即时直发（前者无基准不会 409），乱序安全仍靠
+ * saveTokens 令牌守卫。引擎只留 flushSave/renameNote 委派与 applySaved/handleConflict
+ * 两个收口。
+ *
+ * 真冲突自动合并（P-20261205-2，useNotesAutoMerge 域拆模块）：真冲突先试严格尾
+ * 追加三方合并（utils/notesMerge 纯函数，祖先候选 = baseContents + 未确认发送环）
+ * ——外部纯尾追加与本地编辑结构不相交，合并非 null 即写回 contents + setBase 重基
+ * 后当轮重试（成功弹「已自动合并」info），不可合并（外部删除/替换/中段插入）仍挂
+ * 冲突条。IME 合成期合并暂缓落面（held 登记、edit/flushSave 门控），合成结束
+ * applyHeldAutoMerge 续存；选区保持经换装桥（NotesAutoMergeBridge，面板注册，
+ * 引擎不碰 DOM）。
  *
  * 活动篇持久化（P-20261112-6-S2 写作现场）：select()/createNote() 成功即写
  * uiState notesView.activeId（占位篇不记——无服务端实体），loadList 保底选篇
@@ -48,6 +70,14 @@ export interface NotesExternalSwap {
   oldContent: string
   newContent: string
 }
+
+/** 保存车道追踪面只读快照（P-20261205-1，定义在 useNotesSaveLane——引擎经
+ *  saveLaneState 转出：供测试与后续提案〔严格尾追加三方合并〕接入读取） */
+export type { NotesSaveLaneState } from './useNotesSaveLane'
+
+// 自动合并面类型（P-20261205-2，定义在 useNotesAutoMerge——引擎转出维持面板单一
+// 导入面惯例：NotesPanel 不必同时 import 域拆模块）
+export type { NotesAutoMergeBridge, NotesEditorSnapshot } from './useNotesAutoMerge'
 
 /** 保存端点原始路径（面板 beforeunload keepalive fetch 直发用）+ 本窗 nonce
  *  与其请求头名（同一直发请求需携 X-Notes-Origin 回声抑制头，头名与 axios
@@ -89,6 +119,21 @@ export function createNotesEngine() {
   const tagsDirty = reactive<Record<string, boolean>>({})
   /** 挂起的冲突（同一时刻至多一条——冲突条是模态裁决面） */
   const conflict = ref<NotesConflictState | null>(null)
+  /** 祖先正文（P-20261205-1）：bases[noteId] 对应的服务端正文——与基准成对推进
+   *  （setBase 单写入口）。409 分类「正文未变、仅元数据被推进」的比对面。非响应式
+   *  （纯判定面不进模板；单篇正文上限 256KB 不做深代理） */
+  const baseContents: Record<string, string> = {}
+  /** 未确认发送环（P-20261205-1）：经引擎发出的内容 PUT 已发出、响应未确认的正文
+   *  ——409 分类「服务端就是本窗某一发」的比对面。发送时登记、applySaved 成功整环清空 */
+  const unconfirmed: NotesUnconfirmedRing = new Map()
+
+  /** 乐观基准推进的唯一写入口（P-20261205-1）：时间戳与祖先正文成对写——409 分类
+   *  依赖「基准时刻的服务端正文」与基准时间戳严格对应，任何只写 bases 的旁路都会
+   *  让 metadata-only 判定面对过期的祖先正文 */
+  function setBase(noteId: string, updatedAt: string, content: string): void {
+    bases[noteId] = updatedAt
+    baseContents[noteId] = content
+  }
 
   // per-note 防抖定时器（非响应式——纯计时面）
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -272,7 +317,7 @@ export function createNotesEngine() {
       const n = res.data
       if (contents[noteId] === undefined) {
         contents[noteId] = n.content
-        bases[noteId] = n.updatedAt
+        setBase(noteId, n.updatedAt, n.content)
         if (tags[noteId] === undefined) tags[noteId] = n.tags ?? []
         if (saveStates[noteId] === undefined) saveStates[noteId] = 'idle'
       }
@@ -305,7 +350,7 @@ export function createNotesEngine() {
       const n = res.data
       notes.value = [toMeta(n), ...notes.value]
       contents[n.id] = n.content
-      bases[n.id] = n.updatedAt
+      setBase(n.id, n.updatedAt, n.content)
       tags[n.id] = n.tags ?? []
       saveStates[n.id] = 'idle'
       activeId.value = n.id
@@ -328,31 +373,45 @@ export function createNotesEngine() {
     for (const id of ids) placeholderIds.delete(id)
   }
 
-  /** 重命名（乐观更新本地清单；服务端失败回滚 + 提示） */
-  async function renameNote(noteId: string, title: string): Promise<boolean> {
-    const prev = notes.value.find(n => n.id === noteId)?.title ?? ''
-    if (prev === title) return true
-    // 保存态为 dirty 时改名会连带把未保存内容一起 PUT——先把内容落盘（改名
-    // 携内容是服务端 PUT 语义的一部分），失败则整个改名失败
-    try {
-      const res = await notesGlobalApi.save(noteId, { content: contents[noteId] ?? '', title, baseUpdatedAt: bases[noteId] })
-      applySaved(res.data)
-      return true
-    } catch (e) {
-      if (!handleConflict(noteId, e)) {
-        message.error((e as { userMessage?: string }).userMessage || t('notes.panel.renameFailed'))
-      }
-      return false
+  /** 保存请求体组装（车道每轮发送前调用——取本地最新正文与当前基准，自愈重试轮
+   *  亦经此重组）。tags 仅在标签编辑挂起时携带（整体替换语义——tagsDirty 即「本窗
+   *  有未落盘标签编辑」，纯内容保存不带 tags，服务端 nil 保全他窗标签）；title 仅
+   *  改名轮携带 */
+  function buildSaveBody(noteId: string, opts: { title?: string }): NotesSaveBody {
+    const carryTags = tagsDirty[noteId] === true
+    return {
+      content: contents[noteId] ?? '',
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(carryTags ? { tags: tags[noteId] ?? [] } : {}),
+      baseUpdatedAt: bases[noteId],
     }
   }
 
-  /** 编辑面输入入口：记内容 + 排防抖保存 */
-  function edit(noteId: string, content: string): void {
-    contents[noteId] = content
-    saveStates[noteId] = 'dirty'
+  /** 重命名（清单标题只在 applySaved 成功回写——失败无状态可回滚）。走保存车道
+   *  （P-20261205-1）：携正文与基准的一发 PUT——保存态 dirty 时未保存内容随改名
+   *  一并落盘（改名携内容是服务端 PUT 语义的一部分）；车道忙（防抖 PUT 在途）即挂
+   *  到在途链之后、与待补发的内容保存合并为一发且必携已刷新基准；409 走同一条
+   *  自愈链（重试保留标题），真冲突挂冲突条、整个改名失败 */
+  async function renameNote(noteId: string, title: string): Promise<boolean> {
+    const prev = notes.value.find(n => n.id === noteId)?.title ?? ''
+    if (prev === title) return true
+    return (await lane.rename(noteId, title)) === 'saved'
+  }
+
+  /** 排 per-note 防抖保存（edit/editTags 共用；applySaved 竞态回脏时同口重排） */
+  function scheduleSave(noteId: string): void {
     const t0 = timers.get(noteId)
     if (t0) clearTimeout(t0)
     timers.set(noteId, setTimeout(() => { void flushSave(noteId) }, NOTES_SAVE_DEBOUNCE_MS))
+  }
+
+  /** 编辑面输入入口：记内容 + 排防抖保存。暂缓合并持有期间只记内容不排防抖——
+   *  合成文字逐拍进 contents（重算合并的输入），落盘由合成结束的续存统一驱动 */
+  function edit(noteId: string, content: string): void {
+    contents[noteId] = content
+    saveStates[noteId] = 'dirty'
+    if (autoMerge.isHeld(noteId)) return
+    scheduleSave(noteId)
   }
 
   /** 标签编辑入口（P-20261112-7 S2 标签行 add/remove 共用，全量编辑面——传入
@@ -370,45 +429,28 @@ export function createNotesEngine() {
     tags[noteId] = normalized
     tagsDirty[noteId] = true
     saveStates[noteId] = 'dirty'
-    const t0 = timers.get(noteId)
-    if (t0) clearTimeout(t0)
-    timers.set(noteId, setTimeout(() => { void flushSave(noteId) }, NOTES_SAVE_DEBOUNCE_MS))
+    scheduleSave(noteId)
   }
 
-  /** 立即落盘指定篇（防抖到期/blur/冲突裁决/快捷保存共用）。baseUpdatedAt
-   *  恒带——409 由 handleConflict 挂起冲突条，绝不静默覆盖。tags 仅在标签
-   *  编辑挂起时携带（整体替换语义——tagsDirty 即「本窗有未落盘标签编辑」，
-   *  与内容同窗合并一次 PUT；纯内容保存不带 tags，服务端 nil 保全他窗标签） */
+  /** 立即落盘指定篇（防抖到期/blur/冲突裁决/快捷保存共用）。baseUpdatedAt 恒带——
+   *  409 先经车道分类（P-20261205-1）：假冲突静默自愈，真冲突 handleConflict 挂起
+   *  冲突条，绝不静默覆盖。车道忙（同篇 PUT 在途）时不发请求——登记 trailing 挂到
+   *  在途链之后，返回的 promise 在补发收口后 resolve（失焦/Ctrl+S/flushAll 的「全部
+   *  落盘」等待语义由此成立） */
   async function flushSave(noteId: string): Promise<void> {
     const t0 = timers.get(noteId)
     if (t0) { clearTimeout(t0); timers.delete(noteId) }
-    const st = saveStates[noteId]
-    if ((st !== 'dirty' && st !== 'error') || !noteId) return
-    const token = (saveTokens.get(noteId) ?? 0) + 1
-    saveTokens.set(noteId, token)
-    const carryTags = tagsDirty[noteId] === true
-    saveStates[noteId] = 'saving'
-    try {
-      const res = await notesGlobalApi.save(noteId, {
-        content: contents[noteId] ?? '',
-        ...(carryTags ? { tags: tags[noteId] ?? [] } : {}),
-        baseUpdatedAt: bases[noteId],
-      })
-      if (saveTokens.get(noteId) !== token) return // 乱序响应：已过期不落地
-      applySaved(res.data, carryTags)
-    } catch (e) {
-      if (saveTokens.get(noteId) !== token) return
-      if (handleConflict(noteId, e)) return
-      saveStates[noteId] = 'error'
-      message.error(
-        (e as { userMessage?: string }).userMessage
-        || (isTooLarge(e) ? t('notes.panel.tooLarge') : t('notes.panel.saveFailed')),
-      )
-    }
+    if (!noteId) return
+    // 暂缓合并持有中：不发车（合成期 PUT 只会再撞一发必 409 的请求）——落盘由
+    // 合成结束的 applyHeldAutoMerge 续存；定时器仍照常清（排队面板 flushAll 的
+    // 入口各次触发都即时消费）
+    if (autoMerge.isHeld(noteId)) return
+    await lane.flush(noteId)
   }
 
   /** 落盘全部挂起篇（卸载/visibilitychange hidden 共用；逐篇独立——单篇失败
-   *  不阻断其余，错误态留面板可见） */
+   *  不阻断其余，错误态留面板可见）。在途篇的 trailing 等待语义随 flushSave 的
+   *  链式 promise 一并成立——allSettled 收口时在途与补发都已落地 */
   async function flushAll(): Promise<void> {
     const ids = [...dirtyIds.value]
     await Promise.allSettled(ids.map(id => flushSave(id)))
@@ -417,18 +459,40 @@ export function createNotesEngine() {
   /** 保存成功回写：内容/基准/状态/清单序（updatedAt 降序重排——服务端权威）。
    *  tagsSynced：本请求携 tags 时为 true——编辑面标签同步响应真值并清 tagsDirty；
    *  不带 tags 的保存（纯内容/重命名）不动标签状态（请求期 editTags 的挂起编辑
-   *  保持，下一轮防抖携 tags 落盘） */
-  function applySaved(n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[] }, tagsSynced = false): void {
+   *  保持，下一轮防抖携 tags 落盘）。
+   *  sentContent（P-20261205-1，必填）：本发请求正文的快照——祖先正文取它而非响应
+   *  content（请求正文才是「基准时刻服务端应有的正文」，且不依赖响应形态）；成功
+   *  收口是唯一入口，基准与祖先正文在此成对推进（setBase） */
+  function applySaved(
+    n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[] },
+    tagsSynced: boolean,
+    sentContent: string,
+  ): void {
     placeholderIds.delete(n.id) // 占位篇落真身（default-upsert 首写路径）
-    bases[n.id] = n.updatedAt
+    setBase(n.id, n.updatedAt, sentContent)
+    // 未确认发送环整环清空（评审必改②）：落盘确认后此前的发送全部作废——车道内
+    // 严格串行，环只留响应未确认的少数几发，误判面与内存同收
+    clearUnconfirmed(unconfirmed, n.id)
+    // 成功落盘清同篇冲突条（评审必改④）：本窗最新正文已是服务端真值，冲突随之
+    // 化解——自愈/重试成功后不得残留「状态 idle 而冲突条常驻」
+    if (conflict.value && conflict.value.noteId === n.id) conflict.value = null
     if (tagsSynced) {
       tags[n.id] = n.tags ?? []
       tagsDirty[n.id] = false
     }
-    // saving→idle（本响应收口）；dirty（保存期间又有输入）→保持 dirty 让下一轮
-    // 防抖继续（本响应的基准已更新，下轮保存带上即是新基准）；error 态由 catch
-    // 分支处置不经此（成功路径抵达时 error 已是重试轮，等价 saving）
-    saveStates[n.id] = saveStates[n.id] === 'dirty' ? 'dirty' : 'idle'
+    // 状态收口：saving→idle（本响应收口）；dirty（保存期间又有输入）→ 保持 dirty 让
+    // 下一轮防抖继续（本响应的基准已更新，下轮保存带上即是新基准）。error 态在车道
+    // 内不会并发出现（串行：步骤内至多一个在途）；唯一并发面是车道外的「用我的
+    // 覆盖」——其在途期间车道补发撞真冲突挂成 error，而本地正文已偏离本发确认的
+    // 正文：同样是未落盘修改，回 dirty 并重排防抖（落 idle 会谎报已保存，关页时
+    // keepalive 也因非 dirty 不带走）
+    const st = saveStates[n.id]
+    if (st === 'error' && (contents[n.id] ?? '') !== sentContent) {
+      saveStates[n.id] = 'dirty'
+      scheduleSave(n.id)
+    } else if (st !== 'dirty') {
+      saveStates[n.id] = 'idle'
+    }
     const idx = notes.value.findIndex(x => x.id === n.id)
     if (idx >= 0) {
       const meta = notes.value[idx]
@@ -450,31 +514,43 @@ export function createNotesEngine() {
     }
   }
 
-  /** 409 冲突挂起（冲突条三动作的数据源）。返回是否为冲突分支。
-   *  错误形态双认（isTooLarge 同款）：api/http.ts 响应拦截器把 axios 错误重铸
-   *  为 AppError（status/data 平铺，data=响应体结构化载荷）——真实链路的 409
-   *  形态是 err.status + err.data.code；axios 原形（err.response.*）留作兜底
-   *  （单测桩直注 axios 形态）。〔修 P-20261111-4-S2 e2e 揭出的既有缺陷：
-   *  原只认 axios 原形，真实保存链的 409 永远落 error toast 不挂冲突条〕 */
-  function handleConflict(noteId: string, e: unknown): boolean {
-    const err = e as {
-      status?: number
-      data?: { code?: string; currentContent?: string; currentUpdatedAt?: string; currentTags?: string[] }
-      response?: { status?: number; data?: { code?: string; currentContent?: string; currentUpdatedAt?: string; currentTags?: string[] } }
-    }
-    const status = err?.response?.status ?? err?.status
-    const payload = err?.response?.data ?? err?.data
-    if (status !== 409 || payload?.code !== 'notes.conflict') return false
+  /** 真冲突挂起（冲突条三动作的数据源）。载荷解析与分类在 useNotesSaveLane——
+   *  抵达此处的一定是 classifyNotesConflict 判定、自愈轮数用尽的真冲突。error 态
+   *  留待用户新输入触发的防抖重试（刷新冲突现场）或三动作裁决；已登记的 trailing
+   *  由车道在挂条后丢弃（不自动重试）。
+   *  错误形态双认的来历（P-20261111-4-S2）：api/http.ts 拦截器把 axios 错误重铸为
+   *  AppError（status/data 平铺）——原只认 axios 原形时真实保存链的 409 永远落
+   *  error toast 不挂冲突条；解析函数 notesConflictPayload 即当时的修 */
+  function handleConflict(noteId: string, payload: NotesConflictPayload): void {
     conflict.value = {
       noteId,
-      currentContent: payload?.currentContent ?? '',
-      currentUpdatedAt: payload?.currentUpdatedAt ?? '',
+      currentContent: payload.currentContent,
+      currentUpdatedAt: payload.currentUpdatedAt,
       // S2 冲突裁决链随件：载入服务端版本时本地标签编辑一并放弃，编辑面标签
       // 回落此真值（服务端 409 快照三字段自洽；异常缺省由裁决侧清单 meta 兜底）
-      currentTags: payload?.currentTags,
+      currentTags: payload.currentTags,
     }
     saveStates[noteId] = 'error'
-    return true
+  }
+
+  /** 非 409 保存失败收口：error 态 + toast。toast 复用 shouldShowToast 按文案 5s
+   *  去重（P-20261205-1：离线连打时每轮防抖重试都失败、在途失败后 trailing 立即
+   *  补发再失败——不去重会叠出一摞同文案）；改名轮失败文案走改名语义 */
+  function handleSaveFailure(noteId: string, e: unknown, ctx: { rename: boolean }): void {
+    saveStates[noteId] = 'error'
+    const text = (e as { userMessage?: string }).userMessage
+      || (ctx.rename ? t('notes.panel.renameFailed') : isTooLarge(e) ? t('notes.panel.tooLarge') : t('notes.panel.saveFailed'))
+    if (shouldShowToast(`notes-save:${text}`)) message.error(text)
+  }
+
+  /** 篇移出引擎（回收站/彻底删除）：基准与祖先正文同删，车道侧丢弃 trailing、清
+   *  未确认发送环、递增令牌使在途 PUT 的迟到响应作废——不把已移除篇的基准/状态
+   *  回写复活（单篇正文上限 256KB，祖先正文不留悬挂引用） */
+  function forgetNote(noteId: string): void {
+    autoMerge.clearHeld(noteId) // 篇已移出：暂缓合并随篇清理
+    delete bases[noteId]
+    delete baseContents[noteId]
+    lane.forget(noteId)
   }
 
   /** 软删进回收站（当前篇被删时先切到相邻篇——焦点不悬空）。
@@ -484,12 +560,12 @@ export function createNotesEngine() {
       placeholderIds.delete(noteId)
       notes.value = notes.value.filter(n => n.id !== noteId)
       delete contents[noteId]
-      delete bases[noteId]
       delete tags[noteId]
       delete tagsDirty[noteId]
       delete saveStates[noteId]
       const t0 = timers.get(noteId)
       if (t0) { clearTimeout(t0); timers.delete(noteId) }
+      forgetNote(noteId) // 基准+祖先正文+车道侧清理
       synthesizePlaceholderIfEmpty()
       return
     }
@@ -498,11 +574,11 @@ export function createNotesEngine() {
       notes.value = notes.value.filter(n => n.id !== noteId)
       delete saveStates[noteId]
       delete contents[noteId]
-      delete bases[noteId]
       delete tags[noteId]
       delete tagsDirty[noteId]
       const t0 = timers.get(noteId)
       if (t0) { clearTimeout(t0); timers.delete(noteId) }
+      forgetNote(noteId) // 基准+祖先正文+车道侧清理
       if (activeId.value === noteId) {
         activeId.value = notes.value[0]?.id ?? ''
         await ensureLoaded(activeId.value)
@@ -524,11 +600,13 @@ export function createNotesEngine() {
     }
   }
 
-  /** 彻底删除（人侧；面板二次确认后到达这里） */
+  /** 彻底删除（人侧；面板二次确认后到达这里）。篇在回收站期间本窗仍可能编辑过
+   *  （缓存残留）——基准/祖先正文/未确认发送环随篇清理 */
   async function purgeNote(noteId: string): Promise<void> {
     try {
       await notesGlobalApi.purge(noteId)
       trash.value = trash.value.filter(n => n.id !== noteId)
+      forgetNote(noteId)
     } catch (e) {
       message.error((e as { userMessage?: string }).userMessage || t('notes.panel.purgeFailed'))
     }
@@ -561,12 +639,12 @@ export function createNotesEngine() {
     if (contents[noteId] !== before) return null // 取数期间用户输入：让位
     if (saveStates[noteId] !== 'idle') return null // 保存链路在动（saving/error）：不换装
     if (before === fresh.content) {
-      bases[noteId] = fresh.updatedAt
+      setBase(noteId, fresh.updatedAt, fresh.content)
       tags[noteId] = fresh.tags ?? []
       return null
     }
     contents[noteId] = fresh.content
-    bases[noteId] = fresh.updatedAt
+    setBase(noteId, fresh.updatedAt, fresh.content)
     tags[noteId] = fresh.tags ?? []
     return { noteId, oldContent: before, newContent: fresh.content }
   }
@@ -625,17 +703,47 @@ export function createNotesEngine() {
   /** 递增 per-note 在途令牌（冲突裁决动作共用）：409 挂起期间 editTags 会排出
    *  防抖重试 PUT，若裁决（overwrite 写回 / load-server 回落 / save-as-new 转移）
    *  与该重试并发，其迟到的 409 响应会在裁决完成后重挂冲突条——裁决前递增
-   *  令牌使既有在途响应过期，flushSave 的乱序守卫（saveTokens 比对）就地丢弃 */
+   *  令牌使既有在途响应过期，保存车道的乱序守卫（saveTokens 比对）就地丢弃。
+   *  P-20261205-1 车道化后守卫保留不退役（评审必改③）：裁决动作与「用我的覆盖」
+   *  刻意在车道外即时直发，仍靠它丢弃车道内在途/挂起重试的迟到 409。
+   *  同步作废未确认发送环（P-20261205-2）：令牌递增后既有发送的响应在车道 catch
+   *  顶部即被丢弃、永无分类机会，环内旧条目只剩「假祖先候选」价值——覆盖直发在途
+   *  期间，环内旧发送恰为覆盖正文前缀时会把本窗文字误认外部追加；裁决后的新链
+   *  自此重新登记 */
   function bumpSaveToken(noteId: string): void {
     saveTokens.set(noteId, (saveTokens.get(noteId) ?? 0) + 1)
+    clearUnconfirmed(unconfirmed, noteId)
   }
 
+  // 真冲突自动合并装配（P-20261205-2，useNotesAutoMerge 显式 deps 注入——依赖单向
+  // 不回引引擎；flushSave/scheduleSave/setBase 为函数声明提升可用。engine 转出
+  // setAutoMergeBridge/applyHeldAutoMerge 两个入口：换装桥注册与合成结束续存）
+  const autoMerge = createNotesAutoMerge({
+    contents, baseContents, unconfirmed, saveStates, setBase,
+    flushSave, scheduleSave, message, t,
+  })
+
+  // 保存串行车道装配（P-20261205-1，useNotesSaveLane 显式 deps 注入——依赖单向
+  // 不回引引擎；applySaved/handleConflict 两个收口留在引擎内。P-20261205-2：
+  // tryAutoMerge 注入 409 第三判，「已自动合并」info 提示在该闭包写回时点单点发出）
+  const lane = createNotesSaveLane({
+    saveStates, saveTokens, bases, baseContents, unconfirmed,
+    buildBody: buildSaveBody,
+    send: (noteId, body) => notesGlobalApi.save(noteId, body),
+    onSaved: (_noteId, data, ctx) => applySaved(data, ctx.tagsSynced, ctx.sentContent),
+    onConflict: handleConflict,
+    onFailed: handleSaveFailure,
+    tryAutoMerge: autoMerge.tryAutoMerge,
+  })
+
   // 冲突三动作装配（useNotesConflicts 显式 deps 注入——依赖单向不回引引擎；
-  // handleConflict 留在引擎内：flushSave 的 409 分支就地挂起冲突现场。
+  // handleConflict 留在引擎内：车道判定的真冲突就地挂起冲突现场。
   // S2 标签裁决链：tags/tagsDirty/editTags 随件——挂起期间未落盘的本地标签
-  // 编辑在三动作路径各自承接，不静默丢弃）
+  // 编辑在三动作路径各自承接，不静默丢弃。
+  // setBase（P-20261205-1）：②载入服务端版本 / ③另存为新篇的原篇回落都推进基准，
+  // 经它成对写祖先正文——裁决后下一轮保存的 409 分类面对的是正确祖先正文）
   const { resolveConflictOverwrite, resolveConflictLoadServer, resolveConflictSaveAsNew } =
-    createNotesConflictResolvers({ conflict, contents, bases, saveStates, notes, tags, tagsDirty, applySaved, createNote, edit, editTags, flushSave, bumpSaveToken, message, t })
+    createNotesConflictResolvers({ conflict, contents, setBase, saveStates, notes, tags, tagsDirty, applySaved, createNote, edit, editTags, flushSave, bumpSaveToken, message, t })
 
   return {
     // state
@@ -647,6 +755,10 @@ export function createNotesEngine() {
     loadList, loadTrash, setTagFilter, clearTagFilter, select, createNote, renameNote, edit, editTags, flushSave, flushAll,
     trashNote, restoreNote, purgeNote, onExternalUpdate, focusNote,
     resolveConflictOverwrite, resolveConflictLoadServer, resolveConflictSaveAsNew,
+    // 自动合并面（P-20261205-2）：换装桥注册（面板挂载/卸载）与暂缓续存（合成结束）
+    setAutoMergeBridge: autoMerge.setBridge, applyHeldAutoMerge: autoMerge.applyHeld,
+    // 保存车道追踪面只读快照（基准/祖先正文/未确认发送环/忙闲）——测试与后续提案接入
+    saveLaneState: lane.state,
   }
 }
 

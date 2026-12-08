@@ -20,12 +20,35 @@ import (
 //
 // 证据纪律：
 //   - 停顿时不写盘（写盘本身可能是停顿原因，且 stall 期间写盘会放大故障）；
-//     环形只在内存，导出时才落 state/stalls.json；
+//     环形只在内存，导出时才落 state/stalls.json。P-20261127-6 起两处经
+//     autosnap 快照器间接落盘（本 goroutine 仍零写盘）：①恢复 tick 记下
+//     stall 后向 stallResumeNotify 非阻塞发一信号，快照器在 tick 新鲜度
+//     门槛通过后做恢复补采（限流 1h）；②≥10s 抓栈成功后把该 dump 经
+//     goroutineDumpNotify 交给快照器顺手落盘（事件粒度证据窗收窄，评审
+//     A5）——信号满即丢（快照器未运行=功能关，行为零变化）；
 //   - ≥10s 才抓 goroutine 聚合栈（pprof debug=1，天然按调用栈聚合），≤1MiB，
 //     内存环 ≤3 份、10 分钟最多 1 次；抓取前不持锁（pprof 会短暂 STW）；
 //   - 栈文本过 Redactor.Line（构建路径归一），不声称不含 token——只做已知
 //     路径/敏感值遮蔽；
 //   - in-flight 取 middleware.Metrics 的既有 gauge（不新造全量计时中间件）。
+
+// stallResumeNotify 恢复补采信号（P-20261127-6）：记录一条 stall 后下一 tick
+// 才能发（watchdog 是事后知情者——快照器不能等它，只能由它补发信号）；缓冲
+// 1 + 非阻塞发送：连发不排队（快照器有限流，信号只表达「有过一次恢复」）。
+var stallResumeNotify = make(chan struct{}, 1)
+
+// goroutineDumpNotify 抓栈落盘交接通道（P-20261127-6 评审 A5）：dump 文本
+// 已过 Redactor，快照器原样原子落盘。缓冲 1 + 非阻塞发送：快照器忙/未运行
+// 时丢弃（内存环仍在，下次导出照常带上——落盘是加码不是唯一副本）。
+var goroutineDumpNotify = make(chan GoroutineDump, 1)
+
+// notifyStallResume 非阻塞发恢复信号（快照器未起/忙时丢弃）
+func notifyStallResume() {
+	select {
+	case stallResumeNotify <- struct{}{}:
+	default:
+	}
+}
 
 const (
 	// watchdogInterval 采样间隔
@@ -83,8 +106,11 @@ type WatchdogState struct {
 	Stalls         []StallRecord
 	Dumps          []GoroutineDump
 	LastCaptureAt  time.Time
-	SampleErr      string
-	interval       time.Duration
+	// LastTickAt 最近一次完成的采样 tick（P-20261127-6 自动快照器的新鲜度
+	// 判据源：超过 3s 未更新=进程可能正停顿中——快照器据此跳过本轮写盘）
+	LastTickAt time.Time
+	SampleErr  string
+	interval   time.Duration
 }
 
 // watchdog 看门狗实例（只读 /proc 之外没有任何平台依赖，三平台可运行）
@@ -101,7 +127,10 @@ type watchdog struct {
 	stalls       []StallRecord
 	dumps        []GoroutineDump
 	lastCapture  time.Time
-	capturing    bool
+	// lastTick 最近一次 tick 的墙钟（新鲜度判据；tick 处理入口即更新——
+	// stall 检测要发生在更新之后，恢复补采时新鲜度已经通过）
+	lastTick  time.Time
+	capturing bool
 }
 
 var watchdogState struct {
@@ -164,6 +193,10 @@ func (w *watchdog) run() {
 
 			w.mu.Lock()
 			w.ticks++
+			// lastTick 先于 stall 检测更新（P-20261127-6）：恢复 tick 记录 stall
+			// 并发补采信号时，快照器读到的新鲜度必须已经「新鲜」，否则恢复补采
+			// 会被自家新鲜度门槛拒掉
+			w.lastTick = nowWall
 			if wallDelta > w.maxWallDelta {
 				w.maxWallDelta = wallDelta
 			}
@@ -186,6 +219,9 @@ func (w *watchdog) run() {
 					Suspect:         suspect,
 				}
 				w.pushStallLocked(rec)
+				// 恢复补采信号（P-20261127-6 S3）：本 tick 即「stall 结束后的下一个
+				// tick」——快照器收到信号做恢复补采（限流/新鲜度/去重在其侧收口）
+				notifyStallResume()
 			}
 			needDump := wallDelta >= goroutineStallThreshold
 			trigger := wallDelta
@@ -240,9 +276,21 @@ func (w *watchdog) captureGoroutines(trigger time.Duration, at time.Time) {
 	if len(w.dumps) >= goroutineRingCapacity {
 		copy(w.dumps, w.dumps[1:])
 		w.dumps[len(w.dumps)-1] = dump
+		notifyGoroutineDump(dump)
 		return
 	}
 	w.dumps = append(w.dumps, dump)
+	notifyGoroutineDump(dump)
+}
+
+// notifyGoroutineDump 抓栈落盘交接（P-20261127-6 评审 A5）：文本已过 Redactor
+// （captureGoroutines 内），快照器原样落盘。非阻塞——快照器未运行=功能关，
+// 内存环仍是导出面唯一权威，落盘只是事件粒度加码
+func notifyGoroutineDump(d GoroutineDump) {
+	select {
+	case goroutineDumpNotify <- d:
+	default:
+	}
 }
 
 // limitedBuffer 只保留前 limit 字节的 io.Writer（pprof 无法设置上限，
@@ -287,6 +335,7 @@ func WatchdogSnapshot() WatchdogState {
 		MaxWallDeltaMS: w.maxWallDelta.Milliseconds(),
 		MaxMonoDeltaMS: w.maxMonoDelta.Milliseconds(),
 		LastCaptureAt:  w.lastCapture,
+		LastTickAt:     w.lastTick,
 		interval:       watchdogInterval,
 	}
 	snap.Stalls = append(snap.Stalls, w.stalls...)
@@ -310,9 +359,9 @@ type stallsDoc struct {
 	Note           string        `json:"note"`
 }
 
-// renderStallsJSON state/stalls.json 渲染（未启动写 skipped 而不是空对象——
-// 读者不用猜「0 次停顿」还是「没采」）
-func renderStallsJSON(now time.Time, red *Redactor) string {
+// stallsDocOf 文档构造（P-20261127-6 抽取自 renderStallsJSON：自动快照与整包
+// 渲染共用同一文档形状，零平行实现）
+func stallsDocOf(now time.Time) stallsDoc {
 	snap := WatchdogSnapshot()
 	doc := stallsDoc{
 		GeneratedAt: now.Format(time.RFC3339),
@@ -323,8 +372,7 @@ func renderStallsJSON(now time.Time, red *Redactor) string {
 	if !snap.Running {
 		doc.Status = "skipped"
 		doc.Reason = "in-process watchdog runs only inside the service; offline CLI collection cannot observe the live process"
-		buf, _ := json.MarshalIndent(doc, "", "  ")
-		return string(buf) + "\n"
+		return doc
 	}
 	doc.Status = "ok"
 	doc.StartedAt = snap.StartedAt.Format(time.RFC3339)
@@ -335,7 +383,14 @@ func renderStallsJSON(now time.Time, red *Redactor) string {
 	doc.StallCount = len(snap.Stalls)
 	doc.GoroutineDumps = len(snap.Dumps)
 	doc.Stalls = append(doc.Stalls, snap.Stalls...)
-	_ = red // 停顿记录本身只有时间/计数/枚举，无自由文本
+	return doc
+}
+
+// renderStallsJSON state/stalls.json 渲染（未启动写 skipped 而不是空对象——
+// 读者不用猜「0 次停顿」还是「没采」）
+func renderStallsJSON(now time.Time, red *Redactor) string {
+	doc := stallsDocOf(now)
 	buf, _ := json.MarshalIndent(doc, "", "  ")
+	_ = red // 停顿记录本身只有时间/计数/枚举，无自由文本
 	return string(buf) + "\n"
 }

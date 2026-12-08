@@ -112,4 +112,21 @@ describe('SidebarResizer（v-model 桥接 + 键盘 + 双击复位）', () => {
     expect(localStorage.getItem(KEY)).toBe('380')
     expect(resizeEnds.value).toBe(1)
   })
+
+  it('钳制边界反馈（P-20261204-2）：请求宽越界挂 at-clamp-edge 类，回入区间/松开摘除', async () => {
+    const { width, handle } = mountHost()
+    handle.element.dispatchEvent(pointer('pointerdown', 500)) // w=260
+    await nextTick()
+    window.dispatchEvent(pointer('pointermove', 800)) // raw 560 > max 480
+    await nextTick()
+    expect(width.value).toBe(480)
+    expect(handle.classes()).toContain('at-clamp-edge')
+    window.dispatchEvent(pointer('pointermove', 600)) // raw 360 回入区间
+    await nextTick()
+    expect(handle.classes()).not.toContain('at-clamp-edge')
+    window.dispatchEvent(pointer('pointerup', 600))
+    await nextTick()
+    expect(handle.classes()).not.toContain('at-clamp-edge')
+    expect(handle.classes()).not.toContain('is-resizing')
+  })
 })

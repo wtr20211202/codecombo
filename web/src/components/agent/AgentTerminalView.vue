@@ -143,7 +143,7 @@ const { floatPos, floatSize, loadFloatGeometry, onHeaderPointerDown, onFloatResi
   useAgentTerminalFloat({ isFloat })
 
 // ============== docked 侧栏宽度拖拽（1.5）：160-480px，localStorage 持久化 ==============
-const { sidebarWidth, sideResizing, loadSidebarWidth, onSidebarResizeDown, dispose: disposeSidebarWidth } =
+const { sidebarWidth, sideResizing, atClampEdge, loadSidebarWidth, onSidebarResizeDown, dispose: disposeSidebarWidth } =
   useAgentTerminalSidebarWidth({
     onResizeEnd: () => {
       // 拖拽结束 refit 选中的 pane（宽度变化后 xterm 列数补齐）
@@ -668,7 +668,7 @@ async function onProjectSessionRename(payload: { sessionId: string; name: string
       <div
         v-show="!sidebarCollapsed && !isFloat"
         class="atv-side-resizer"
-        :class="{ 'is-resizing': sideResizing }"
+        :class="{ 'is-resizing': sideResizing, 'at-clamp-edge': atClampEdge !== 'none' }"
         :title="t('agentTerminal.sidebarResizeTip')"
         @pointerdown="onSidebarResizeDown"
       />
@@ -792,6 +792,12 @@ async function onProjectSessionRename(payload: { sessionId: string; name: string
   flex-shrink: 0;
   position: relative;
   transition: background var(--motion-base);
+  /* 触屏手势接管防御（P-20261204-2，与 sidebar-resizer 同款）：手势归拖拽 */
+  touch-action: none;
+}
+/* 钳制边界反馈（P-20261204-2 S2①，与 sidebar-resizer 同款） */
+.atv-side-resizer.at-clamp-edge {
+  cursor: not-allowed;
 }
 .atv-side-resizer::after {
   content: '';

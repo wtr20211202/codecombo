@@ -734,6 +734,19 @@
       "note": "单键而非 per-pattern：safeStorage 无键枚举面（注释在案）"
     },
     {
+      "id": "ls.approvalBadge.pos",
+      "item": "sc.approvalBadge.pos（放行徽标收起色点视口坐标，单键 JSON 载荷 {x,y}）",
+      "lane": "localStorage",
+      "keys": ["sc.approvalBadge.pos"],
+      "refresh": "✓ 模块级 ref 一次读（utils/approvalBadgePos），收起渲染恒钳制视口内",
+      "routeTrip": "✓ 保持",
+      "multiTab": "同设备共享（后写赢）",
+      "crossBrowser": "✗（设备本地）",
+      "crossMachine": "✗（设备本地）",
+      "clear": "设置→通用「复位色点位置」清（P-20261203-2）",
+      "note": "P-20261203-2：收起色点拖动落定写入（阈值 5px 判点击/拖动，悬浮球 ballPos 同构先例）；仅视口坐标非敏感；读写收口 utils/approvalBadgePos 单模块（badge 拖动与设置复位共用同一 ref）"
+    },
+    {
       "id": "ls.gitignoreSuggest.dismissed",
       "item": "sc.gitignoreSuggest.dismissed.<projectId>（gitignore 建议按项目一次性关闭，动态前缀族）",
       "lane": "localStorage",

@@ -38,6 +38,7 @@
     "agentApprovalRules",
     "agentApprovalTimeoutMin",
     "agentAutoNameEnabled",
+    "agentDiagAutoSnapshotMin",
     "agentGuard",
     "agentLaunchCommands",
     "agentNamingNoteEnabled",

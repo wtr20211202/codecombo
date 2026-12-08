@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -159,4 +160,51 @@ func renderStorageJSON(st StorageStats) string {
 		return "{}\n"
 	}
 	return string(buf) + "\n"
+}
+
+// storageStep 编排单元⑤（P-20261127-2）：存储/大文件同一次 WalkDir。载荷落
+// 黑板 storage/largeFiles/largeFilesJSON，消费方是装配段 state/storage.json 与
+// state/large-files.json。
+type storageStep struct{}
+
+func (storageStep) id() string       { return "storage" }
+func (storageStep) kind() string     { return "walk" }
+func (storageStep) phase() stepPhase { return phaseMain }
+
+func (storageStep) run(env *stepEnv) {
+	// 同一次 WalkDir（P-20261124-1 S2⑤），带 deadline（S3⑦）。轮转结论的
+	// ≤20 次 stat 也在同一个带截止时间的 goroutine 内完成——它是新加的 stat
+	// 面，不能绕过「所有文件探针都有 deadline」的纪律。
+	type storageOut struct {
+		st      StorageStats
+		files   LargeFilesReport
+		jsonOut string
+	}
+	start := time.Now()
+	so, timedOut := runDeadline(env.opts.Deadline, func() storageOut {
+		st, files := collectStorage(env.opts.DataDir, env.board.platform.Disk, env.red, env.opts.Now, env.opts.Deadline)
+		return storageOut{st: st, files: files, jsonOut: renderLargeFilesJSON(files, env.opts.DataDir, env.red)}
+	})
+	storage, largeFiles := so.st, so.files
+	status := ProbeOK
+	note := ""
+	if timedOut {
+		status = ProbeTimeout
+		note = "storage walk hit the collection deadline (figures are a lower bound)"
+		env.notes = append(env.notes, note)
+	} else if storage.Capped {
+		note = "walk capped at entry limit"
+	}
+	largeFilesJSON := so.jsonOut
+	if largeFilesJSON == "" {
+		largeFilesJSON = skippedSection("large-files", "collection deadline reached during the storage walk")
+	}
+	env.board.storage = storage
+	env.board.largeFilesJSON = largeFilesJSON
+	env.report.Add(ProbeResult{ID: "walk:storage", Kind: "walk", Status: string(status),
+		DurationMS: time.Since(start).Milliseconds(), Bytes: storage.Total.Bytes, Note: note})
+	if !timedOut {
+		env.report.Add(ProbeResult{ID: "walk:large-files", Kind: "walk", Status: "ok",
+			Note: fmt.Sprintf("reuses the storage walk; top=%d dataDirFiles=%d", len(largeFiles.Top), largeFiles.DataFiles)})
+	}
 }

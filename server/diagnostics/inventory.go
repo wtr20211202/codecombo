@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // 数据目录清点（P-20261122-10 必改B「增/钉死」）：master-key 与 data/ 整目录
@@ -115,4 +116,29 @@ func renderInventory(dataDir string, red *Redactor) string {
 		b.WriteString("\ndata/master-key  ABSENT  # no machine key on disk (fresh install, or data/ unreadable: " + red.Line(err.Error()) + ")\n")
 	}
 	return b.String()
+}
+
+// inventoryStep 编排单元⑥（P-20261127-2）：目录清点——单 deadline 面、单账本
+// 条目、单黑板载荷，是统一管线形状的最小样例（runDeadline 包装 → ProbeTimeout
+// 分支 → notes append → report.Add → 载荷落黑板）。
+type inventoryStep struct{}
+
+func (inventoryStep) id() string       { return "inventory" }
+func (inventoryStep) kind() string     { return "walk" }
+func (inventoryStep) phase() stepPhase { return phaseMain }
+
+func (inventoryStep) run(env *stepEnv) {
+	start := time.Now()
+	text, timedOut := runDeadline(env.opts.Deadline, func() string {
+		return renderInventory(env.opts.DataDir, env.red)
+	})
+	status := ProbeOK
+	if timedOut {
+		status = ProbeTimeout
+		text = "# inventory skipped: collection deadline reached while walking the data dir (stat on a hung mount cannot be cancelled)\n"
+		env.notef("inventory skipped at the collection deadline")
+	}
+	env.board.inventory = text
+	env.report.Add(ProbeResult{ID: "walk:inventory", Kind: "walk", Status: string(status),
+		DurationMS: time.Since(start).Milliseconds(), Bytes: int64(len(text))})
 }

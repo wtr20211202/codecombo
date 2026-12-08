@@ -108,9 +108,10 @@ type requestsDoc struct {
 	Note        string          `json:"note"`
 }
 
-// renderRequestsJSON state/requests.json 渲染（red 只动 panic 摘要：其余字段
+// requestsDocOf 文档构造（P-20261127-6 抽取自 renderRequestsJSON：自动快照
+// 与整包渲染共用同一文档形状，零平行实现）（red 只动 panic 摘要：其余字段
 // 全是我们自己填的模板/枚举/IP，没有自由文本）
-func renderRequestsJSON(now time.Time, red *Redactor) string {
+func requestsDocOf(now time.Time, red *Redactor) requestsDoc {
 	recs := RequestsSnapshot()
 	requestRing.mu.Lock()
 	dropped := requestRing.dropped
@@ -120,7 +121,7 @@ func renderRequestsJSON(now time.Time, red *Redactor) string {
 			recs[i].PanicSummary = red.Line(recs[i].PanicSummary)
 		}
 	}
-	doc := requestsDoc{
+	return requestsDoc{
 		GeneratedAt: now.Format(time.RFC3339),
 		Capacity:    requestRingCapacity,
 		Count:       len(recs),
@@ -130,7 +131,11 @@ func renderRequestsJSON(now time.Time, red *Redactor) string {
 		Note: "only duration>=1s, status>=500 or panic are kept; no query/body/header is ever recorded. " +
 			"duration includes the access-log write (cross-check collection-report.logWrite to separate log IO from handler time)",
 	}
-	buf, err := json.MarshalIndent(doc, "", "  ")
+}
+
+// renderRequestsJSON state/requests.json 渲染
+func renderRequestsJSON(now time.Time, red *Redactor) string {
+	buf, err := json.MarshalIndent(requestsDocOf(now, red), "", "  ")
 	if err != nil {
 		return "{}\n"
 	}

@@ -8,10 +8,11 @@
 // 不入本清单——store conflicts 已按域语义覆盖（见 useKeymapStore.conflicts），清单
 // 只兜注册表外的硬编码键位面。
 //
-// 诚实边界：escape / ? / monitor 大屏裸 R / 审批 1/2/3 为单键无修饰符，
-// normalizeLayoutCombo 捕获面之外永不撞键，审批单键作清单镜像保真（P-99 入表
-// 惯例）、其余不镜像；terminal 的 ctrl++（= 的移位字符变体）是 keymap 注册表
-// 字号键（terminalFontIn）的匹配面变体（comboVariants），不单独镜像。
+// 诚实边界：escape / ? / monitor 大屏裸 R / 审批 1/2/3 / 文件树 F2（P-20261204-1，
+// 树容器焦点域）为单键无修饰符，normalizeLayoutCombo 捕获面之外永不撞键，审批
+// 单键作清单镜像保真（P-99 入表惯例）、其余不镜像（F2 在审计脚本 INVENTORY_EXEMPT
+// 同口径豁免）；terminal 的 ctrl++（= 的移位字符变体）是 keymap 注册表字号键
+//（terminalFontIn）的匹配面变体（comboVariants），不单独镜像。
 
 import {
   canonicalCombo, KEYMAP_ACTION_DOMAIN, KEYMAP_ACTION_ORDER, TERMINAL_DOC_ACTIONS,

@@ -468,6 +468,14 @@ type ServerConfig struct {
 	//（P-20261003-123）：0/未配置 = 默认 15。消费点：app 层 dailyHandler
 	// 清理（启动 + 每日巡更），同上读当前配置
 	LogRetentionDays int `json:"logRetentionDays,omitempty"`
+	// AgentDiagAutoSnapshotMin 诊断自动快照周期分钟数（P-20261127-6）：内存态
+	// 证据（goruntime/routes/requests/host-history/stalls/浅文本档案）周期原子
+	// 落盘 $DATA_DIR/diagnostics/auto/（环形 3 份+10MB，崩溃前最后证据窗）。
+	// 指针区分「未配置」（默认**开** 360=6h——行为变化已在提案声明：默认开启
+	// 持久化取证环，内容与诊断包同源同脱敏面、只落本机）与「显式 0=关」；
+	// 1~43200 有效。消费点：autosnap 快照器每轮调度现读（改值下一轮生效，
+	// 无需重启）
+	AgentDiagAutoSnapshotMin *int `json:"agentDiagAutoSnapshotMin,omitempty"`
 	// dsh（DeepSeek Harness）本机 Web UI 集成：
 	// DshWebBase   默认目标（本机 dsh）上游地址（默认 http://127.0.0.1:3080）
 	// DshWebToken  本机目标访问令牌（可选）。反代通道下通常无需配置：反代对
@@ -1246,6 +1254,37 @@ func orDefaultRetentionDays(days, def int) int {
 		return days
 	}
 	return def
+}
+
+// 诊断自动快照周期（P-20261127-6）边界：默认 360=6h（缺省=默认开，行为变化
+// 已声明）、显式 0=关（指针区分「未配置」与「显式关」——0 同时是 int 零值，
+// 裸 int 会让旧配置缺字段被误读成关）、上限 43200=30 天封顶（与终端空闲超时
+// 上限同口径：再长的「周期」已无取证意义，防手滑超大值让功能名存实亡）
+const (
+	DefaultAgentDiagAutoSnapshotMin = 360
+	MaxAgentDiagAutoSnapshotMin     = 43200
+)
+
+// AgentDiagAutoSnapshotMinValid 写入端边界：nil 由指针缺席表达（不动）；
+// 0=显式关（合法）；1~43200 显式有效；负数/越界 false 供写入端拒绝
+func AgentDiagAutoSnapshotMinValid(mins int) bool {
+	return mins == 0 || (mins >= 1 && mins <= MaxAgentDiagAutoSnapshotMin)
+}
+
+// AgentDiagAutoSnapshotMinOrDefault 读取侧生效值：未配置=默认 360（开）；
+// 显式 0=关；脏值（负数/越界）回落默认——读取路径不做白名单拒绝（同上款）
+func (sc *ServerConfig) AgentDiagAutoSnapshotMinOrDefault() int {
+	if sc.AgentDiagAutoSnapshotMin == nil {
+		return DefaultAgentDiagAutoSnapshotMin
+	}
+	m := *sc.AgentDiagAutoSnapshotMin
+	if m == 0 {
+		return 0
+	}
+	if m >= 1 && m <= MaxAgentDiagAutoSnapshotMin {
+		return m
+	}
+	return DefaultAgentDiagAutoSnapshotMin
 }
 
 // DshTarget 手动添加的外部 dsh 目标（跨机场景）：与"本机 dsh"（DshWebBase 等

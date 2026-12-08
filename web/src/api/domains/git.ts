@@ -263,8 +263,8 @@ export const logApi = {
   // 以 silent 拉 hover 预览——失败只在浮窗内降级提示，不弹拦截器全局错误
   getLog: (projectId: string, params?: { branch?: string; limit?: number; skip?: number; author?: string; since?: string; until?: string }, config?: AxiosRequestConfig) =>
     api.get(`/projects/${projectId}/log`, { params, ...config }),
-  search: (projectId: string, query: string) =>
-    api.get(`/projects/${projectId}/log/search`, { params: { query } }),
+  search: (projectId: string, query: string, branch?: string) => // branch 非空按分支收窄，缺省=--all 全分支既有口径（P-20261130-1）
+    api.get(`/projects/${projectId}/log/search`, { params: branch ? { query, branch } : { query } }),
   getFileLog: (projectId: string, file: string) =>
     api.get(`/projects/${projectId}/log/file`, { params: { file } }),
   getCommitFiles: (projectId: string, commit: string) =>

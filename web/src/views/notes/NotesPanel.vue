@@ -22,13 +22,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NButton, NEmpty, NIcon, NSpin } from 'naive-ui'
 import { CloseOutline } from '@vicons/ionicons5'
 import { getUnlockToken } from '../../stores/lock'
+import { GLOBAL_NOTES_SCOPE } from '../../api/client'
 import { useI18n } from '../../composables/useI18n'
 import { promptDialog } from '../../composables/useDialog'
+import { useOpsChannelState } from '../../composables/useOpsChannel'
 import { useNotesKeyboard } from '../../composables/useNotesKeyboard'
 import { useNotesPanelPresentation } from '../../composables/useNotesPanelPresentation'
 import { suggestNoteTitle } from '../../utils/noteTitle'
 import { computeAnchoredSelection } from '../../utils/notesExternalSync'
-import { NOTES_EXTERNAL_UPDATE, NOTES_ORIGIN_HEADER, notesOriginNonce, notesSaveUrl, useNotesMulti } from '../../composables/useNotesMulti'
+import {
+  NOTES_EXTERNAL_UPDATE, NOTES_ORIGIN_HEADER, notesOriginNonce, notesSaveUrl,
+  useNotesMulti, type NotesEditorSnapshot,
+} from '../../composables/useNotesMulti'
 import { OPS_NOTES_UPDATED, type NotesExternalUpdateDetail } from '../../utils/opsEvents'
 import SidebarResizer from '../../components/common/SidebarResizer.vue'
 import NotesMigrationBanner from './NotesMigrationBanner.vue'
@@ -178,14 +183,24 @@ function cycleTab(delta: 1 | -1): void {
   void notes.select(next.id)
 }
 
-/** 保存当前篇（notesSave 快捷键 + 头部未来入口共用）：先落挂起修改，未命名
- *  且有内容时弹命名框（预填正文首行建议——「快捷键保存命名」；取消 = 本会话
- *  不再追问该篇，内容照常已保存）。冲突挂起时跳过命名追问（冲突条是模态裁决
- *  面，不叠第二张弹窗） */
+/** 快捷保存对 flushSave 的等待封顶（P-20261205-1）：保存车道化后 flushSave 的
+ *  promise 在「在途 PUT + trailing 补发」全部收口才 resolve——车道被挂死请求阻塞
+ *  （对端无响应，axios 超时 30s）时命名追问不得跟着迟到；renameNote 的 PUT 自带
+ *  正文不依赖先行落盘，封顶放行后改名照常排队进车道 */
+const FLUSH_WAIT_CAP_MS = 1500
+
+/** 保存当前篇（notesSave 快捷键 + 头部未来入口共用）：先落挂起修改（等待封顶
+ *  FLUSH_WAIT_CAP_MS），未命名且有内容时弹命名框（预填正文首行建议——「快捷键保存
+ *  命名」；取消 = 本会话不再追问该篇，内容照常已保存）。冲突挂起时跳过命名追问
+ *  （冲突条是模态裁决面，不叠第二张弹窗） */
 async function saveActiveNote(): Promise<void> {
   const id = notes.activeId.value
   if (!id) return
-  await notes.flushSave(id)
+  await new Promise<void>((resolve) => {
+    const settle = () => { clearTimeout(cap); resolve() }
+    const cap = setTimeout(settle, FLUSH_WAIT_CAP_MS)
+    void notes.flushSave(id).then(settle, settle)
+  })
   const meta = notes.activeNote.value
   const content = notes.contents[id] ?? ''
   if (!notes.conflict.value && meta && !meta.title && content.trim() && !namingDeclined.has(id)) {
@@ -269,6 +284,52 @@ function snapshotEditorSelection(): { value: string; selectionStart: number; sel
   return { value: el.value, selectionStart: el.selectionStart, selectionEnd: el.selectionEnd }
 }
 
+// ── 自动合并换装桥（P-20261205-2 S3）：车道内 409 合并没有「面板先快照、再 await
+// 引擎」的时点，故引擎回调桥——capture 在写回 contents 前取现场，onMergedWrite 在
+// 写回后（Vue 冲刷前的同步窗口）优先 setRangeText 文末追加保撤销栈，nextTick 再按
+// 快照偏移恢复选区（合并只在光标之后追加、前缀不变，原偏移成立）。IME 合成期引擎
+// 暂缓写回（isComposing=false 才落面），合成结束经 applyHeldAutoMerge 续存
+let composing = false
+
+const autoMergeBridge = {
+  capture: (noteId: string): NotesEditorSnapshot | null => {
+    if (noteId !== notes.activeId.value || mode.value !== 'edit') return null
+    return snapshotEditorSelection()
+  },
+  isComposing: () => composing,
+  onMergedWrite: (noteId: string, snap: NotesEditorSnapshot | null, merged: string): void => {
+    const el = editorRef.value
+    if (!snap || !el || noteId !== notes.activeId.value) return
+    // Vue 尚未冲刷（同一任务内）：编辑面值未变时 setRangeText 追加，textarea 撤销
+    // 栈保留（浏览器支持不一——抛错/缺方法回落 :value 整值换装，undo 重置为已
+    // 声明边界，info 提示可见）
+    if (el.value === snap.value && el.value !== merged && typeof el.setRangeText === 'function') {
+      try {
+        const pos = snap.value.length
+        el.setRangeText(merged.slice(pos), pos, pos, 'end')
+      } catch { /* silent-by-design: setRangeText 不支持/被禁时降级 :value 换装 */ }
+    }
+    void nextTick(() => {
+      const el2 = editorRef.value
+      // 值已再变（合并落面后用户又输入）即让位：偏移恢复只对「合并正文」成立
+      if (!el2 || noteId !== notes.activeId.value || el2.value !== merged) return
+      const start = Math.min(snap.selectionStart, merged.length)
+      const end = Math.min(snap.selectionEnd, merged.length)
+      el2.setSelectionRange(start, end)
+    })
+  },
+}
+
+function onCompositionStart(): void {
+  composing = true
+}
+
+function onCompositionEnd(): void {
+  composing = false
+  // input 事件先于 compositionend（合成提交文字已进 contents）——此刻续存暂缓合并
+  notes.applyHeldAutoMerge()
+}
+
 /** 笔记被外部写回（服务端 notes.updated 直通分发 + 前端内部事件统一消费口）。
  *  服务端事件的 projectId = 笔记库哨兵 '_global'，引擎按其对位。
  *  S2 无扰换装（P-20261111-4）：同内容换装已被引擎拦为零触碰；真换装时引擎
@@ -288,9 +349,17 @@ async function onExternalUpdate(e: Event): Promise<void> {
 }
 
 /** 页面隐藏（切 tab/最小化）：防抖窗内的编辑全部落盘——多端/多标签场景
- *  隐藏面是高频丢失窗 */
+ *  隐藏面是高频丢失窗。回前台（P-20261205-2 S4 新鲜度自检）：ops 通道无断线
+ *  重放（未知 type 直通分发后即丢），冻结/断线期间错过的 notes.updated 不补
+ *  送达——回前台主动调引擎 onExternalUpdate（= quiet 清单 + idle 才无扰重读
+ *  活动篇），陈旧 idle 页的下一次编辑不再必 409。诚实边界：只保鲜活动篇，
+ *  其余已缓存篇仍靠 409+自动合并兜底 */
 function onVisibility(): void {
-  if (document.visibilityState === 'hidden') void notes.flushAll()
+  if (document.visibilityState === 'hidden') {
+    void notes.flushAll()
+    return
+  }
+  void notes.onExternalUpdate({ projectId: GLOBAL_NOTES_SCOPE })
 }
 
 /** 卸载前的尽力而为：keepalive fetch 直发（uiState 关页补丁同款——sendBeacon
@@ -327,11 +396,20 @@ function onBeforeUnload(): void {
   }
 }
 
+// ops 通道重连（connected false→true，P-20261205-2 S4）：断线期间错过的
+// notes.updated 不补送达（通道无重放）——重连即回前台同款新鲜度自检（quiet
+// 清单 + idle 篇无扰重读）。组件卸载随 setup 作用域自动解绑
+const opsState = useOpsChannelState()
+watch(opsState.connected, (now, prev) => {
+  if (now && prev === false) void notes.onExternalUpdate({ projectId: GLOBAL_NOTES_SCOPE })
+})
+
 onMounted(() => {
   window.addEventListener(NOTES_EXTERNAL_UPDATE, onExternalUpdate)
   window.addEventListener(OPS_NOTES_UPDATED, onExternalUpdate)
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('beforeunload', onBeforeUnload)
+  notes.setAutoMergeBridge(autoMergeBridge) // 换装桥注册（卸载置空防悬挂 DOM 引用）
   void notes.loadList()
   // 呈现态恢复（P-20261112-6-S3）：与 loadList 活动篇恢复同窗——开态恢复置开 →
   // NotesPanel 懒挂载 → 此处 sidebarOpen/mode 落位（窄屏 sidebarOpen 让位出厂收起）
@@ -342,6 +420,10 @@ onBeforeUnmount(() => {
   window.removeEventListener(OPS_NOTES_UPDATED, onExternalUpdate)
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  // 暂缓合并先续存再落盘（桥先置空——compositionend 不会因卸载而补发，硬退出路径
+  // 不续存会把该篇 edit/flushSave 永久门控在 held 态）；flushAll 收口其余挂起篇
+  notes.setAutoMergeBridge(null)
+  notes.applyHeldAutoMerge()
   if (savedFlashTimer) clearTimeout(savedFlashTimer)
   void notes.flushAll()
 })
@@ -457,39 +539,40 @@ onBeforeUnmount(() => {
             @filter="onTagFilter"
           />
 
-          <!-- 冲突条（覆盖保护三件套②：409 不静默覆盖，三动作裁决） -->
-          <div
-            v-if="notes.conflict.value"
-            class="np-conflict"
-            data-testid="notes-conflict"
-          >
-            <span class="np-conflict-text">{{ t('notes.panel.conflictDetected') }}</span>
-            <span class="np-conflict-actions">
-              <NButton
-                size="tiny"
-                type="warning"
-                secondary
-                data-testid="notes-conflict-overwrite"
-                @click="notes.resolveConflictOverwrite()"
-              >{{ t('notes.panel.conflictOverwrite') }}</NButton>
-              <NButton
-                size="tiny"
-                secondary
-                data-testid="notes-conflict-load"
-                @click="notes.resolveConflictLoadServer()"
-              >{{ t('notes.panel.conflictLoad') }}</NButton>
-              <NButton
-                size="tiny"
-                secondary
-                data-testid="notes-conflict-saveas"
-                @click="notes.resolveConflictSaveAsNew()"
-              >{{ t('notes.panel.conflictSaveAs') }}</NButton>
-            </span>
-          </div>
-
           <!-- 编辑面恒在（空库时占位默认篇承载——「打开即可打字」单篇时代契约，
                首写经服务端 default-upsert 落真身） -->
           <div class="np-editor-area">
+            <!-- 冲突条（覆盖保护三件套②：409 不静默覆盖，三动作裁决）。悬浮贴顶
+                 （P-20261205-1 S5）：挂进编辑区脱出 flex 流，出现/消失不再推挤编辑区；
+                 代价是盖住编辑区首行（待裁决态、遮挡优于跳动，见样式注记） -->
+            <div
+              v-if="notes.conflict.value"
+              class="np-conflict"
+              data-testid="notes-conflict"
+            >
+              <span class="np-conflict-text">{{ t('notes.panel.conflictDetected') }}</span>
+              <span class="np-conflict-actions">
+                <NButton
+                  size="tiny"
+                  type="warning"
+                  secondary
+                  data-testid="notes-conflict-overwrite"
+                  @click="notes.resolveConflictOverwrite()"
+                >{{ t('notes.panel.conflictOverwrite') }}</NButton>
+                <NButton
+                  size="tiny"
+                  secondary
+                  data-testid="notes-conflict-load"
+                  @click="notes.resolveConflictLoadServer()"
+                >{{ t('notes.panel.conflictLoad') }}</NButton>
+                <NButton
+                  size="tiny"
+                  secondary
+                  data-testid="notes-conflict-saveas"
+                  @click="notes.resolveConflictSaveAsNew()"
+                >{{ t('notes.panel.conflictSaveAs') }}</NButton>
+              </span>
+            </div>
             <textarea
               v-show="mode === 'edit' && notes.activeId.value"
               ref="editorRef"
@@ -500,6 +583,8 @@ onBeforeUnmount(() => {
               data-testid="notes-editor"
               @input="notes.edit(notes.activeId.value, ($event.target as HTMLTextAreaElement).value)"
               @blur="notes.flushSave(notes.activeId.value)"
+              @compositionstart="onCompositionStart"
+              @compositionend="onCompositionEnd"
             />
             <NotesPreviewPane
               v-if="mode === 'preview'"
@@ -606,8 +691,18 @@ onBeforeUnmount(() => {
   opacity: 1;
   background: var(--bg-hover);
 }
-/* ── 冲突条 ── */
+/* ── 冲突条（悬浮贴顶，P-20261205-1 S5）──
+   absolute 挂到 .np-editor-area（position:relative）贴顶首子层，脱出 .np-main 的
+   flex 流：出现/消失不再推挤编辑区（原流式块每现一次编辑区整体下跳一行高，窄屏
+   文案换行时更多）。取舍：会盖住编辑区首行——冲突挂起是待裁决态且用户多在文末
+   续写，遮挡优于跳动。z-index 盖过 textarea/预览面；底色表达式不变（回落值
+   --bg-hover 六主题均为不透明色，遮得住下层文本——悬浮层必须实底） */
 .np-conflict {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -615,7 +710,6 @@ onBeforeUnmount(() => {
   padding: 6px 10px;
   background: var(--bg-warn, var(--bg-hover));
   border-bottom: 1px solid var(--border-default);
-  flex-shrink: 0;
 }
 .np-conflict-text {
   font-size: 11px;

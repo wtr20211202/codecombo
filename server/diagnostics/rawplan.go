@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // 原文装箱计划（P-20261122-10 必改E；P-20261124-1 起自 collector.go 拆出）：
@@ -158,4 +159,44 @@ func truncationReason(inc inclusion, size int64) string {
 	}
 	return fmt.Sprintf(">8MiB: head %s + tail %s kept (tail-biased — failure evidence lives at the end)",
 		humanBytes(uint64(inc.head)), humanBytes(uint64(size-inc.tailAt)))
+}
+
+// rawPlanStep 编排单元①（P-20261127-2，phase=first）：原文装箱计划最先执行
+// ——②日志分析/④TLS 摘要/装配段都以它的黑板载荷为输入。
+type rawPlanStep struct{}
+
+func (rawPlanStep) id() string       { return "raw-plan" }
+func (rawPlanStep) kind() string     { return "file" }
+func (rawPlanStep) phase() stepPhase { return phaseFirst }
+
+func (rawPlanStep) run(env *stepEnv) {
+	// 原文装箱计划：stat 在挂死挂载上不可取消，只能放进带截止时间的
+	// goroutine（P-20261124-1 S3⑦）；超时后仍产出包（raw 列表为空 + 如实 note）
+	start := time.Now()
+	type rawPlanOut struct {
+		raw   []rawFilePlan
+		notes []string
+	}
+	planOut, timedOut := runDeadline(env.opts.Deadline, func() rawPlanOut {
+		r, n := planRawFiles(env.opts, env.red, env.logDir)
+		return rawPlanOut{raw: r, notes: n}
+	})
+	env.board.raw = planOut.raw
+	// raw 预算注记（超时路径 planOut 为零值，安全）
+	env.notes = append(env.notes, planOut.notes...)
+	status := ProbeOK
+	note := ""
+	if timedOut {
+		status = ProbeTimeout
+		note = "file planning hit the collection deadline — raw log list may be incomplete (stat on a hung mount cannot be cancelled)"
+		env.notes = append(env.notes, note)
+	}
+	var plannedBytes int64
+	for _, rf := range env.board.raw {
+		plannedBytes += rf.meta.IncludedBytes
+	}
+	env.report.Add(ProbeResult{
+		ID: "files:plan", Kind: "file", Status: string(status),
+		DurationMS: time.Since(start).Milliseconds(), Bytes: plannedBytes, Note: note,
+	})
 }

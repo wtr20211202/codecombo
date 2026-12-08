@@ -10,6 +10,11 @@ import { DEFAULT_PASSWORD, fixedLocale, gotoAndUnlock } from '../../tests/helper
  *   4. API 切回 ask → settings.changed 广播回流，徽标即时熄灭
  *   5. 点击徽标 → 设置弹窗直达「通用」分区恢复入口；改回每次询问保存后
  *      徽标消失、新审批恢复弹卡（审批闭环回到逐次询问）
+ *   6. 收起形态（P-20261203-1）：× 收起为脉冲色点 → 点色点恢复完整胶囊 →
+ *      收起态档位关闭整体退场；档位再进恢复完整形态（会话级收起不持久化）
+ *   7. 色点拖动+位置记忆（P-20261203-2）：≥5px 阈值拖动落位落盘
+ *      （sc.approvalBadge.pos）、档位退场再进/刷新后恢复记忆位、<阈值仍是
+ *      点击恢复；设置→通用「复位色点位置」清记忆回默认锚点
  * 全局审批档位是服务端共享状态（approval-* 域用例都吃它）：beforeEach 归位
  * ask + afterEach 兜底还原，且用例内放行窗口尽量短，防污染后续用例
  */
@@ -245,4 +250,154 @@ test('放行徽标：点击直达设置恢复入口，改回每次询问后徽�
   const askId = await seedApproval(request, 'sc-p316-recovery-2', 'clean -fdx')
   await expect(card).toHaveCount(1, { timeout: 10000 })
   expect(await approvalStatus(request, askId)).toBe('pending')
+})
+
+test('放行徽标收起形态：× 收起为色点 → 点色点恢复完整胶囊 → 收起态档位关闭退场且再进恢复完整形态', async ({ page, request }) => {
+  test.setTimeout(60000)
+  await fixedLocale(page)
+  await gotoAndUnlock(page, '/')
+
+  // 走完整三选一链进入永久放行态（链路复用既有用例口径）
+  const id = await seedApproval(request, 'sc-p1203-collapse', 'reset --hard')
+  const card = page.locator('.aprv-card')
+  await expect(card).toHaveCount(1, { timeout: 10000 })
+  await card.getByRole('button', { name: '完全允许' }).click()
+  await page.locator('.aprv-tier-pop [data-test="aprv-tier-always"]').click()
+  await expect(card).toHaveCount(0, { timeout: 10000 })
+
+  const badge = page.locator('[data-test="aprv-allow-badge"]')
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await expect(badge).toContainText('全局放行中')
+
+  // 「最近裁决」触发条在场（本页裁决入账）→ 徽标处于让位上抬形态（liftAboveRecent），
+  // 收起动作在上抬位完成（色点形态同吃上抬，见收起断言）
+  await expect(page.locator('[data-test="aprv-recent-trigger"]')).toBeVisible({ timeout: 10000 })
+
+  // × 次级钮（兄弟双 button，评审 A2）aria 可达 → 点击收起
+  const collapse = page.locator('[data-test="aprv-allow-badge-collapse"]')
+  await expect(collapse).toHaveAttribute('aria-label', /收起放行提醒/)
+  await collapse.click()
+
+  // 收起态：胶囊主体退场，仅脉冲色点在场（12px 点 + 24px 命中区，键盘可达）
+  await expect(badge).toBeHidden({ timeout: 10000 })
+  const dot = page.locator('[data-test="aprv-allow-badge-dot"]')
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  // 色点 title/aria-label = 按档全局语义 + 恢复指引（评审 A3：仅 title 不做 hover 预览）
+  await expect(dot).toHaveAttribute('aria-label', /全局放行中.*点击恢复完整提醒/)
+  // 上抬对色点形态同等生效（liftAboveRecent class 落外层锚点，两形态同锚点上抬）
+  await expect(page.locator('.aprv-allow-anchor--lifted').locator('[data-test="aprv-allow-badge-dot"]')).toBeVisible()
+
+  // 点击色点 → 恢复完整胶囊
+  await dot.click()
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await expect(badge).toContainText('全局放行中')
+  await expect(dot).toBeHidden({ timeout: 10000 })
+
+  // 再收起 → API 切回 ask：收起态整体退场（色点也不在场）
+  await collapse.click()
+  await expect(badge).toBeHidden({ timeout: 10000 })
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  await setApprovalMode(request, 'ask')
+  await expect(dot).toBeHidden({ timeout: 10000 })
+
+  // 档位再进（会话级收起态不持久化语义）：重新放行恢复完整胶囊而非色点
+  await setApprovalMode(request, 'allow')
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await expect(badge).toContainText('全局放行中')
+  await expect(dot).toBeHidden({ timeout: 10000 })
+})
+
+test('收起色点拖动+位置记忆（P-20261203-2）：≥阈值拖动落位落盘、档位退场再进与刷新后恢复记忆位、<阈值仍是点击恢复、设置复位回默认锚点', async ({ page, request }) => {
+  test.setTimeout(90000)
+  await fixedLocale(page)
+  await gotoAndUnlock(page, '/')
+
+  // 走完整三选一链进入永久放行态（链路复用既有用例口径）
+  const id = await seedApproval(request, 'sc-p1203-drag', 'reset --hard')
+  const card = page.locator('.aprv-card')
+  await expect(card).toHaveCount(1, { timeout: 10000 })
+  await card.getByRole('button', { name: '完全允许' }).click()
+  await page.locator('.aprv-tier-pop [data-test="aprv-tier-always"]').click()
+  await expect(card).toHaveCount(0, { timeout: 10000 })
+
+  const badge = page.locator('[data-test="aprv-allow-badge"]')
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  const dot = page.locator('[data-test="aprv-allow-badge-dot"]')
+  const collapse = page.locator('[data-test="aprv-allow-badge-collapse"]')
+
+  // 收起 → 色点在默认锚点（本页「最近裁决」触发条在场 = liftAboveRecent 让位形态）
+  await collapse.click()
+  await expect(dot).toBeVisible({ timeout: 10000 })
+
+  // <阈值（3px < 5px）= 点击语义：恢复完整胶囊（拖动阈值不劫持点击）
+  let box = await dot.boundingBox()
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box!.x + box!.width / 2 + 3, box!.y + box!.height / 2, { steps: 2 })
+  await page.mouse.up()
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await expect(dot).toBeHidden({ timeout: 10000 })
+
+  // ≥阈值拖动：拖到视口中左区域，色点中心跟随指针，松手落位 + 落盘
+  await collapse.click()
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  box = await dot.boundingBox()
+  const startX = box!.x + box!.width / 2
+  const startY = box!.y + box!.height / 2
+  const targetX = 420
+  const targetY = 300
+  await page.mouse.move(startX, startY)
+  await page.mouse.down()
+  await page.mouse.move(targetX, targetY, { steps: 10 })
+  await page.mouse.up()
+  const movedBox = await dot.boundingBox()
+  expect(Math.abs(movedBox!.x - (targetX - 12))).toBeLessThanOrEqual(2)
+  expect(Math.abs(movedBox!.y - (targetY - 12))).toBeLessThanOrEqual(2)
+  // 落盘内容 = 视口坐标 {x,y}（sc.approvalBadge.pos）
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('sc.approvalBadge.pos') || 'null'))
+  expect(stored).toEqual({ x: movedBox!.x, y: movedBox!.y })
+
+  // 记忆位恢复一：档位退场→再进（收起态重置回完整胶囊），再收起色点出现在记忆位
+  await setApprovalMode(request, 'ask')
+  await expect(dot).toBeHidden({ timeout: 10000 })
+  await setApprovalMode(request, 'allow')
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await collapse.click()
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  let memBox = await dot.boundingBox()
+  expect(Math.abs(memBox!.x - movedBox!.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(memBox!.y - movedBox!.y)).toBeLessThanOrEqual(1)
+
+  // 记忆位恢复二：整页刷新（设备本地记忆跨刷新存活；档位再进恢复完整胶囊）
+  await page.reload()
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await collapse.click()
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  memBox = await dot.boundingBox()
+  expect(Math.abs(memBox!.x - movedBox!.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(memBox!.y - movedBox!.y)).toBeLessThanOrEqual(1)
+
+  // 复位入口（设置→通用档位下拉旁，评审 M1）：点色点恢复胶囊 → 点胶囊直达设置
+  await dot.click()
+  await expect(badge).toBeVisible({ timeout: 10000 })
+  await badge.click()
+  const modal = page.locator('.n-modal.settings-modal')
+  await expect(modal).toBeVisible({ timeout: 10000 })
+  const resetBtn = modal.locator('[data-testid="settings-approval-badge-pos-reset"]')
+  await expect(resetBtn).toBeVisible()
+  await resetBtn.click()
+  await expect(page.locator('.n-message').filter({ hasText: '色点位置已复位' })).toBeVisible({ timeout: 10000 })
+  // 复位即清盘（不进「保存」链）
+  const storedAfterReset = await page.evaluate(() => localStorage.getItem('sc.approvalBadge.pos'))
+  expect(storedAfterReset).toBeNull()
+
+  // 关弹窗 → 再收起 → 色点回默认锚点（1280x720 视口：right 16 + 上抬 bottom 112
+  // → 左上角 (1240, 584)；复位即时生效，共享 ref 推进不依赖重开）
+  await modal.locator('.settings-footer').getByRole('button', { name: '关闭' }).click()
+  await expect(modal).toBeHidden({ timeout: 10000 })
+  await collapse.click()
+  await expect(dot).toBeVisible({ timeout: 10000 })
+  const defBox = await dot.boundingBox()
+  expect(Math.abs(defBox!.x - (1280 - 16 - 24))).toBeLessThanOrEqual(2)
+  expect(Math.abs(defBox!.y - (720 - 112 - 24))).toBeLessThanOrEqual(2)
 })

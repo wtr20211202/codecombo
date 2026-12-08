@@ -7,6 +7,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon as WebGLAddon } from '@xterm/addon-webgl'
 import { ImageAddon } from '@xterm/addon-image'
 import { registerTerminalFileLinks } from './useTerminalFileLinks'
+import { recordTerminalEvent } from '../utils/terminalEventRing'
 import type { TerminalCursorStyle } from '../stores/font'
 
 // WebGL 上下文丢失处置工厂（模块级纯逻辑，测试直接覆盖）：浏览器对活跃 WebGL
@@ -111,12 +112,16 @@ export function createTerminalWithAddons(opts: CreateTerminalWithAddonsOptions):
   if (navigator.webdriver !== true) {
     try {
       const webgl = new WebGLAddon()
-      webgl.onContextLoss(
-        createWebglContextLossHandler({
-          dispose: () => webgl.dispose(),
-          notify: opts.onWebglContextLossNotify,
-        }),
-      )
+      // 上下文丢失入环（P-20261207-2 S1）：降级 DOM renderer=全画布重绘的闪源，
+      // 与 toast 同刻记账（handler 首次触发后短路，环内一条=一次降级）
+      const onContextLoss = createWebglContextLossHandler({
+        dispose: () => webgl.dispose(),
+        notify: opts.onWebglContextLossNotify,
+      })
+      webgl.onContextLoss(() => {
+        recordTerminalEvent('webglContextLoss', opts.sessionId)
+        onContextLoss()
+      })
       term.loadAddon(webgl)
     } catch (err) {
       console.warn('webgl renderer unavailable, fallback to dom renderer', err)

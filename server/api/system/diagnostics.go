@@ -133,6 +133,13 @@ func diagMaskEnabled(raw string) bool {
 	return v != "0" && v != "false"
 }
 
+// diagAutoSnapshotEnabled 自动快照附带开关（P-20261127-6）：缺省开（与 mask
+// 同款「缺省开、0/false 显式关」），autoSnapshot=0/false 不附带——manifest
+// 不产生 auto/latest-snapshot.json 条目（与 clientReport 不在场语义一致）
+func diagAutoSnapshotEnabled(raw string) bool {
+	return diagMaskEnabled(raw)
+}
+
 // diagDays 解析天数：非正/非法回落默认，超硬上限钳制（真上限是 retention）
 func diagDays(raw string) int {
 	n := diagDefaultDays
@@ -297,6 +304,20 @@ func DiagnosticsExport(c *gin.Context) {
 	clientReportSection, clientReportMarker := diagClientReportSection(c, config.DataDir(), opts.Mask)
 	opts.ClientReport = clientReportSection
 
+	// 终端事件取证关联（P-20261207-3）：?terminalEvents=1 条件携带，三态同
+	// clientReport（off=不产生条目 / absent+reason / attached）——pane 级终端
+	// 事件环（渲染侧闪源取证）随包直读面，与 browser.json 相互独立判态
+	terminalEventsSection, terminalEventsMarker := diagTerminalEventsSection(c, config.DataDir(), opts.Mask)
+	opts.TerminalEvents = terminalEventsSection
+
+	// 自动快照附带（P-20261127-6）：默认附带最近一份周期落盘证据
+	//（auto/latest-snapshot.json derived 条目）；autoSnapshot=0 显式关。
+	// 与周期设置 agentDiagAutoSnapshotMin 是两个控制面（附带开关 × 采集周期，
+	// 命名域统一 autoSnapshot 族防混淆——评审 A3）；参数不在场 = 附带开
+	//（diagMaskEnabled 同款「缺省开、0/false 显式关」语义，clientReport 的
+	// 「不在场不产生条目」反向口径——附带默认是有值证据，缺席才是异常）
+	opts.AutoSnapshot = diagAutoSnapshotEnabled(c.Query("autoSnapshot"))
+
 	maskOn := opts.Mask
 	now := time.Now()
 	ok, retryAfter := acquireDiagExport(now)
@@ -343,7 +364,7 @@ func DiagnosticsExport(c *gin.Context) {
 	writeErr := bundle.WriteZip(cw)
 	// browser=off|absent|attached 是关联态元数据不是内容（P-20261126-2 S2：
 	// 审计沿用 diagnostics.export 只记字节/条目口径）
-	detail := fmt.Sprintf("bytes=%d entries=%d days=%d mask=%t deep=%t cpu=%t browser=%s", cw.n, len(bundle.Manifest.Entries), opts.LogDays, maskOn, deep, cpuProfile, clientReportMarker)
+	detail := fmt.Sprintf("bytes=%d entries=%d days=%d mask=%t deep=%t cpu=%t browser=%s termEvents=%s", cw.n, len(bundle.Manifest.Entries), opts.LogDays, maskOn, deep, cpuProfile, clientReportMarker, terminalEventsMarker)
 	if writeErr != nil {
 		// 流式输出中途失败（客户端断开/磁盘读错）：已写字节无法撤回，只能断连；
 		// 审计按 failure 入账——「导出动作发生过」比结果更重要
@@ -415,7 +436,13 @@ state/data-dir-inventory.txt（只元数据）、state/storage.json（data/ 大�
 只统计不入内容）、state/browser.json（P-20261126-2 浏览器侧报告：失败请求/WS
 关闭码/脚本异常的最新 50 条，条件性条目——仅导出 URL 带 clientReport=1 且该
 浏览器 5 分钟会话窗内 POST 过报告时入包；manifest status=absent 表示窗口内
-无关联报告，不等于浏览器环为空）、logs/（原文：按日全模块日志 + update.log/
+无关联报告，不等于浏览器环为空）、state/terminal-events.json（P-20261207-3
+pane 级终端事件环：重挂/可见性自愈/风暴自愈/重绘/WebGL 降级等渲染侧闪源
+最新 50 条 + sessionId〔捕获点已模板化〕——终端「隔一会就闪」的闪源判别面，
+条件性条目同 browser.json（导出 URL 带 terminalEvents=1 且同会话窗内
+POST 过）；该族是浏览器导出后 5min 内存窗，非 auto/latest-snapshot.json 的
+周期落盘任意时刻可读；远端实例经 /proxy 形态 cookie Path 不匹配恒 absent，
+直读面限直连）、logs/（原文：按日全模块日志 + update.log/
 update-subprocess.log/update-restart.log/crash.log/dsh-web.log + logs/*.log）。
 
 v2 取证文件（P-20261124-1，先读 collection-report 看哪些探针 skipped/timeout）：

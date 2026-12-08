@@ -33,13 +33,15 @@ function groupOf(help: ReturnType<Page['locator']>, title: string) {
 }
 
 test.describe('鼠标与拖拽速查节', () => {
-  test('新节可见：9 条目均有触发短语键帽 + 作用域徽标（editor 6 / terminal 3）', async ({ page }) => {
+  test('新节可见：10 条目均有触发短语键帽 + 作用域徽标（editor 6 / terminal 3 / notes 1）', async ({ page }) => {
     await openProjectPage(page)
     const help = await openHelp(page)
 
     const mouse = groupOf(help, '鼠标与拖拽')
     await expect(mouse).toBeVisible()
-    await expect(mouse.locator('.sc-help-row')).toHaveCount(9)
+    // P-20261112-9-S2 增双击笔记页签重命名行后 9→10（editor 6 / terminal 3 不变，
+    // 新行是 notes 域）
+    await expect(mouse.locator('.sc-help-row')).toHaveCount(10)
 
     // 每行：触发短语 kbd 至少 1 枚（Alt 拖签行 2 枚）+ 作用域徽标在场
     const rows = mouse.locator('.sc-help-row')
@@ -71,9 +73,10 @@ test.describe('鼠标与拖拽速查节', () => {
       mouse.locator('.sc-help-row').filter({ hasText: '中键点终端标签' }),
     ).toHaveCount(1)
 
-    // 复位后全量回归
+    // 复位后全量回归（8 分组：P-20261107-5 笔记面板组 + P-20261204-1 文件树组
+    // 随全量在册，本 spec 只锚鼠标组自身）
     await chip('terminal').click()
     await filter.fill('')
-    await expect(help.locator('.sc-help-group')).toHaveCount(6)
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
   })
 })

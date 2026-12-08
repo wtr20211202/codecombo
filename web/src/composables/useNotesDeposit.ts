@@ -5,6 +5,7 @@ import { useProjectStore } from '../stores/project'
 import { useTerminalSessionsStore } from '../stores/terminal-sessions'
 import { NOTES_EXTERNAL_UPDATE, type NotesExternalUpdateDetail } from '../utils/opsEvents'
 import { appendDepositSection, buildDepositSection, handoverNoteTitle, isDepositStatus, localDateStr } from '../utils/notesDeposit'
+import { notesConflictPayload } from './useNotesSaveLane'
 import { usePanelLayout } from './usePanelLayout'
 import { useI18n } from './useI18n'
 
@@ -68,9 +69,13 @@ export function useNotesDeposit() {
     return (res.data ?? []).find(n => n.title === title)
   }
 
+  /** 409 notes.conflict 形态双认（P-20261205-2 顺手修）：原只认 axios 原形
+   *  （response.status/data），真实链路经 api/http.ts 拦截器重铸为 AppError
+   *  （status/data 平铺、无 response 字段）——「409 重读再追加」的重试在真实
+   *  链路从不生效。复用车道的 notesConflictPayload 归一（与 useNotesMulti
+   *  notesConflictPayload 注记的已修缺陷同型），不再本地重写判定 */
   function isConflict(e: unknown): boolean {
-    const err = e as { response?: { status?: number; data?: { code?: string } } }
-    return err?.response?.status === 409 && err.response.data?.code === 'notes.conflict'
+    return notesConflictPayload(e) !== null
   }
 
   /** find-or-create 单篇追加：返回落盘篇 id。追加写携 baseUpdatedAt——期间被改

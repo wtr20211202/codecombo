@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch, computed, h } from 'vue'
 import { useVirtualList } from '@vueuse/core'
-import { NButton, NDatePicker, NIcon, NInput, NSkeleton, NSpin, NDropdown, NPopover, NSelect, useMessage } from 'naive-ui'
+import { NButton, NCheckbox, NDatePicker, NIcon, NInput, NSkeleton, NSpin, NDropdown, NPopover, NSelect, useMessage } from 'naive-ui'
 import { CopyOutline, SearchOutline, GitBranchOutline } from '@vicons/ionicons5'
 import { useProjectStore } from '../../stores/project'
 import { logApi, advancedApi, branchApi, tagApi, compareApi, commitApi, worktreeApi } from '../../api/client'
@@ -179,13 +179,35 @@ function onListScroll(e: Event) {
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 60) void loadMore()
 }
 
+// 搜索档位（P-20261130-1-S2）：默认按当前选中分支搜（与列表视图语义一致）；
+// 勾选「所有分支」走 --all 全分支档（对标 GitHub/GitLens all-branches，会话级
+// 不持久化，与 selectedBranch 不持久化口径一致——uiState 三轨「刷新后不在了是
+// 否符合预期」判据：搜索档位属临时态）。internalBranch 为空（无分支实例）时
+// 不传 branch，服务端 --all 全分支口径
+const searchAllBranches = ref(false)
+
+// 搜索结果来源档位注记：仅在搜索态（搜索框非空）显示，轻注记不占独立行
+const searchScopeLabel = computed(() => {
+  if (!searchQuery.value.trim()) return ''
+  if (searchAllBranches.value || !internalBranch.value) return t('commits.searchScopeAll')
+  return t('commits.searchScopeBranch', { branch: internalBranch.value })
+})
+
+// 档位切换即时反馈（评审 M3）：搜索框非空时立即按新档位重查（当前搜索仅
+// @keyup.enter 触发，切档不动手就看不到结果换档）；空框只切档不触发空查询
+function onSearchScopeToggle() {
+  if (searchQuery.value.trim()) void searchCommits()
+}
+
 async function searchCommits() {
   if (!projectStore.currentProjectId) return
   if (!searchQuery.value.trim()) { fetchLog(); return }
   loading.value = true
   try {
-    const res: any = await logApi.search(projectStore.currentProjectId, searchQuery.value)
-    // 搜索接口（--grep 全分支）不支持作者/时间参数，按当前过滤条件本地二次过滤
+    // 分支档传当前选中分支；全分支档/无分支实例不传（服务端 --all 既有口径）
+    const branch = (searchAllBranches.value || !internalBranch.value) ? undefined : internalBranch.value
+    const res: any = await logApi.search(projectStore.currentProjectId, searchQuery.value, branch)
+    // 搜索接口（--grep）不支持作者/时间参数，按当前过滤条件本地二次过滤
     const fp = filterParams()
     let rows = (res.data || [])
     if (fp.author) rows = rows.filter((c: any) => (c.author || '').toLowerCase().includes(String(fp.author).toLowerCase()))
@@ -483,8 +505,9 @@ await tagApi.create(projectStore.currentProjectId, { name: tagName, commit: cont
   }
 }
 
-// 先拉分支列表（internalBranch 归一为当前分支）再拉提交——挂载时 internalBranch
-// 可能是空或其他项目的残留值，直接用会 git log 500
+// 先拉分支列表再拉提交——挂载时 internalBranch 可能是空或其他项目的残留值，直接
+// 用会 git log 500；选中分支沿用/归一守卫收敛在 fetchBranchesAndTags 内部
+// （useBranchSelection，P-20261130-1-S3：合法的外部选中值不再被归一掉）
 onMounted(async () => {
   // blame 点击的定位意图可能在挂载前已发出：先消费挂起片段（列表就绪后应用）
   if (pendingLocateHash.value) queueLocate(consumeCommitLocate())
@@ -536,7 +559,24 @@ onBeforeUnmount(() => {
             <SearchOutline />
           </n-icon>
         </template>
+        <template
+          v-if="searchScopeLabel"
+          #suffix
+        >
+          <span
+            class="search-scope-note"
+            :title="searchScopeLabel"
+          >{{ searchScopeLabel }}</span>
+        </template>
       </n-input>
+      <n-checkbox
+        v-model:checked="searchAllBranches"
+        size="small"
+        class="search-all-branches"
+        @update:checked="onSearchScopeToggle"
+      >
+        {{ t('commits.searchAllBranches') }}
+      </n-checkbox>
       <n-input
         v-model:value="authorFilter"
         :placeholder="t('log.filterAuthor')"

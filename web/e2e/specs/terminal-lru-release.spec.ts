@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { DEFAULT_PASSWORD, fixedLocale, gotoAndUnlock, projectCardByName } from '../../tests/helpers'
 import { API_BASE } from '../../tests/api-base'
 
@@ -13,7 +14,10 @@ import { API_BASE } from '../../tests/api-base'
  *      驱逐未杀底层会话（native 后端 WS 断开杀 shell 的回归防线）；
  *   4. 重挂恢复：切回被逐 tab → 服务端 scrollback 重放全量恢复（驱逐期输出在
  *      内，服务端缓冲记账的兑现）+ 未读点清零 + 会话可继续键入；
- *   5. 观测锚点：设置·终端诊断面活实例计数 4/4、累计释放 ≥1。
+ *   5. 观测锚点：设置·终端诊断面活实例计数 4/4、累计释放 ≥1；
+ *   6. 重挂末帧保持与取证闭环（P-20261207-2 S2/S3②）：重挂窗内无
+ *      term-pane-loading 遮挡盘、驱逐前锚文本（末帧快照）先回屏、浏览器诊断
+ *      导出 terminalEvents 节含本轮 lruRemount 记账（快照保留+反馈行）。
  */
 
 const BASE = API_BASE
@@ -92,6 +96,14 @@ test('6 会话 LRU 收敛到 4：驱逐态未读链路存活、切回全量恢�
       message: 'LRU budget should converge to 4 resident xterm instances',
     }).toBe(4)
 
+    // 驱逐前的末帧锚（P-20261207-2 S3②）：向会话 1 写标记并等它上屏——
+    // 会话 1 被逐时该文本在其可视区内，重挂末帧快照应让它在重放到达前先回屏
+    const BEFORE = `SC_LRU_BEFORE_${TS}`
+    await writeInput(request, ids[0]!, `echo ${BEFORE}\r`)
+    await tabs[0]!.click()
+    await expect(tabs[0]!).toHaveClass(/is-active/)
+    await expect(page.locator('.xterm:visible').last()).toContainText(BEFORE, { timeout: 15_000 })
+
     // 按序激活 1→6（间隔拉开，lastUsed 严格有序）：最久未用的 1、2 被逐，
     // 5、6 与最近激活的 3、4 驻留——驱逐归属确定（不靠计数猜）
     for (const tab of tabs) {
@@ -119,13 +131,20 @@ test('6 会话 LRU 收敛到 4：驱逐态未读链路存活、切回全量恢�
     await expect(tab1.locator('[data-testid="term-tab-unread"]')).toBeVisible({ timeout: 15_000 })
 
     // 重挂恢复：切回被逐 tab → connect 重建 + 服务端 scrollback 重放——
-    // 驱逐期输出完整回屏（服务端缓冲记账的兑现），未读点清零
+    // 驱逐期输出完整回屏（服务端缓冲记账的兑现），未读点清零。
+    // spinner 拆分（P-20261207-2 S3②）：后台重挂不再弹 term-pane-loading 遮挡盘
+    // （恢复反馈改为终端内 [reconnecting] 行，事件环 lruRemount 记账在下方
+    // 导出断言里核验）；末帧快照让驱逐前锚文本（BEFORE）先回屏
     await tab1.click()
     await expect(tab1).toHaveClass(/is-active/)
+    const paneLoading = page.locator(`.term-tab-content[data-tab-id="${ids[0]}"] .term-pane-loading`)
+    expect(await paneLoading.count(), '重挂恢复窗内不得出现遮挡盘').toBe(0)
     const activeXterm = page.locator('.xterm:visible').last()
-    await expect(activeXterm).toContainText(FIRST, { timeout: 20_000 })
+    await expect(activeXterm).toContainText(BEFORE, { timeout: 20_000 })
+    await expect(activeXterm).toContainText(FIRST)
     await expect(activeXterm).toContainText(MID)
     await expect(activeXterm).toContainText(LAST)
+    expect(await paneLoading.count(), '恢复完成后亦无遮挡盘').toBe(0)
     await expect(tab1.locator('[data-testid="term-tab-unread"]')).toHaveCount(0)
     expect(await paneScreen(page, ids[0]!).count(), '切回后实例已重建').toBe(1)
     // 预算保持：恢复 1 挤出下一个最久未用者（3），驻留恒 4
@@ -150,6 +169,26 @@ test('6 会话 LRU 收敛到 4：驱逐态未读链路存活、切回全量恢�
     await expect(stats).toBeVisible()
     await expect(stats).toContainText('4/4', { timeout: 10_000 })
     await expect(stats).toContainText(/释放 [1-9]\d* 次/)
+
+    // 取证闭环（P-20261207-2 S2）：导出浏览器诊断 → terminalEvents 节含本轮
+    // lruRemount 记账（快照保留 + [reconnecting] 行已写）——重挂恢复的反馈链
+    // 在导出里可考；server 作用域 POST 不携带 terminalEvents（本地 Blob 腿）
+    await page.locator('[data-testid="settings-nav-monitor"]').click()
+    await expect(page.locator('[data-testid="settings-pane-monitor"]')).toBeVisible({ timeout: 5000 })
+    const diagBtn = page.locator('[data-testid="svclog-browser-diag"]')
+    await expect(diagBtn).toBeVisible()
+    const [diagDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      diagBtn.click(),
+    ])
+    expect(diagDownload.suggestedFilename()).toMatch(/^browser-diagnostics-[0-9A-Za-z.-]+\.json$/)
+    const diagJson = JSON.parse(readFileSync(await diagDownload.path(), 'utf8')) as {
+      terminalEvents?: Array<{ kind: string; detail?: string }>
+    }
+    const remount = (diagJson.terminalEvents ?? []).find(
+      (e) => e.kind === 'lruRemount' && (e.detail ?? '').includes('snapshot=kept reconnectingLine=1'),
+    )
+    expect(remount, '重挂恢复链应已入终端事件环').toBeTruthy()
   } finally {
     // 会话用完即删（断言失败也清理，防跨 spec 残留 tab 拦截点击）
     for (const id of ids) {

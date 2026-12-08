@@ -9,6 +9,79 @@ history is not part of this public changelog.
 
 ## [Unreleased]
 
+## [0.0.1-beta.12] - 2026-12-08
+
+### Added
+
+- **Diagnostics auto-snapshot** — evidence no longer depends on catching the
+  moment: the server periodically writes an in-memory evidence snapshot
+  (runtime state, routes, recent requests, stall history with stacks,
+  shallow heap and goroutine listings) into `diagnostics/auto/` under its
+  data directory, keeping the most recent copies within a size cap with
+  atomic writes. When a detected stall recovers, a fresh capture is taken
+  automatically (rate-limited to once per hour). Exporting a bundle
+  attaches the latest snapshot by default, and the offline agent can list
+  or fetch snapshots directly without exporting the whole bundle. The
+  interval is configurable in Settings (default 6 hours; 0 turns it off)
+  and takes effect without a restart.
+- **Terminal flicker forensics** — terminal panes keep a ring of recent
+  events (resizes, visibility changes, replays) that ships inside the
+  diagnostics bundle, so a flicker report now carries the actual
+  server-side and terminal-side sequence instead of a written description.
+  On the client, self-healing redraws are deduplicated so a hidden pane
+  coming back no longer flickers, and the last frame is kept while a pane
+  remounts instead of flashing blank.
+- **Approval badge: collapse and drag** — the persistent "fully allowed"
+  badge can be collapsed to a small pulsing dot (click it to bring the
+  full badge back; reloading returns the full badge, so the reminder is
+  never lost). The collapsed dot can be dragged anywhere on screen and the
+  position is remembered; a reset button in Settings → General puts it
+  back in the corner.
+
+### Changed
+
+- **Ctrl+` focuses the terminal first** — when the terminal panel is open
+  but not focused, pressing Ctrl+` now focuses it instead of closing it;
+  only an already-focused panel closes. Opening the panel also focuses
+  the terminal directly, so the first keystroke no longer needs the mouse
+  (matching common editor-keyboard conventions).
+
+### Fixed
+
+- **Live terminal: visitors saw a scrambled first screen** — the
+  "stair-step" misaligned output on the share page is fixed at the root:
+  the first screen is now seeded through the same replay chain the live
+  view uses (history and visible screen joined with proper line endings
+  plus the real cursor position), instead of a raw line-feed replay that
+  walked every line down the screen.
+- **Notes: false "changed by someone else" conflicts** — typing in a note
+  no longer pops conflict warnings: saves are serialized per note, a
+  conflict against your own last save heals itself silently, and the
+  conflict notice stays docked instead of jumping around.
+- **Notes: real conflicts merge automatically** — when two writers
+  genuinely diverge (a second tab, a collaborator), appended lines are
+  merged with a strict tail-append three-way merge instead of forcing one
+  side to be discarded; returning to the tab re-checks freshness before
+  writing, so the two-sided result is kept.
+- **Terminal unresponsive after sitting idle** — leaving a session open
+  overnight no longer freezes input: panes evicted by the memory cache
+  remount with their focus chain restored, and the terminal now wakes its
+  own connection on activity instead of waiting for a push that never
+  arrives.
+- **Sidebar resize handle** — dragging the panel divider no longer sticks
+  mid-drag or ignores fast movements (pointer capture with cancel and
+  window-blur fallbacks); the handle's hit zone now hugs the divider so
+  grabbing it no longer misses, dragging against the min/max edge shows a
+  clear "not allowed" cursor instead of doing nothing, and a locked
+  layout explains why dragging is disabled.
+- **File tree tooltips** — hovering a file shows its full path again (a
+  shortcut hint had hijacked the tooltip for every row); rows whose name
+  is truncated by the column now show the complete path on hover.
+- **Commit history search** — searching now respects the selected branch
+  instead of always searching all branches, with an "all branches" toggle
+  next to the search box; the branch selection also survives closing and
+  reopening the panel.
+
 ## [0.0.1-beta.11] - 2026-11-27
 
 ### Added
@@ -783,7 +856,8 @@ First public release (beta).
   what's-inside toolbox inventory, typical-scenario walkthroughs, and an
   open contribution guide (DCO-signed PRs welcome).
 
-[Unreleased]: https://github.com/wtr20211202/codecombo/compare/v0.0.1-beta.11...HEAD
+[Unreleased]: https://github.com/wtr20211202/codecombo/compare/v0.0.1-beta.12...HEAD
+[0.0.1-beta.12]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.12
 [0.0.1-beta.11]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.11
 [0.0.1-beta.10]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.10
 [0.0.1-beta.9]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.9

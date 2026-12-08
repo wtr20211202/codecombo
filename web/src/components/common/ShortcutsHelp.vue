@@ -25,10 +25,11 @@ const keymap = useKeymapStore()
 //   approval 待裁决审批卡在屏时生效（焦点不在输入面且无模态让位，useApprovalHotkeys）
 //   monitor  仅值班大屏路由页内生效（裸 R 刷新）
 //   notes    笔记面板聚焦时生效（事件 target 在面板根内，useNotesKeyboard，P-20261107-5）
+//   files    文件树容器聚焦时生效（.tree-list keydown handler，P-20261204-1 登记树 F2）
 // 标注与实际注册的一致性由 scripts/check-keybindings.mjs 单向对账兜底
 // （帮助承诺键 ⊆ 实际注册；approval 作用域同样在审计面内），静态行改动须同步。
-type ShortcutScope = 'global' | 'editor' | 'terminal' | 'approval' | 'monitor' | 'notes'
-const SCOPES: ShortcutScope[] = ['global', 'editor', 'terminal', 'approval', 'monitor', 'notes']
+type ShortcutScope = 'global' | 'editor' | 'terminal' | 'approval' | 'monitor' | 'notes' | 'files'
+const SCOPES: ShortcutScope[] = ['global', 'editor', 'terminal', 'approval', 'monitor', 'notes', 'files']
 
 // keys=键盘行键帽数组；trigger=鼠标/拖拽行触发短语（P-20261005-184）。鼠标交互
 // 无键位注册表，check-keybindings 的单向对账（帮助承诺键 ⊆ 实际注册，静态提取
@@ -132,6 +133,16 @@ const groups = computed<ShortcutGroup[]>(() => [
       { keys: keysOf('notesPrevTab'), scope: 'notes', desc: t('shortcuts.notesPrevTab') },
     ],
   },
+  // 文件树组（P-20261204-1）：树容器焦点域键——原 .tree-list 容器级「F2 重命名」
+  // hover title 已删（title 冒泡抢占长文件名的全名悬浮），键位可发现性迁移到
+  // 此处登记；静态行（FileTreeView 树容器 keydown 硬编码，审计脚本 files 作用域
+  // 对账），scope=files 徽标与笔记面板同口径（焦点在 .tree-list 内才到达）
+  {
+    title: t('shortcuts.groupFiles'),
+    items: [
+      { keys: ['F2'], scope: 'files', desc: t('shortcuts.filesRename') },
+    ],
+  },
   {
     title: t('shortcuts.groupTerminal'),
     items: [
@@ -214,6 +225,7 @@ const scopeLabels = computed<Record<ShortcutScope, string>>(() => ({
   approval: t('shortcuts.scopeApproval'),
   monitor: t('shortcuts.scopeMonitor'),
   notes: t('shortcuts.scopeNotes'),
+  files: t('shortcuts.scopeFiles'),
 }))
 
 // 过滤（P-20261003-31）：按条目描述文案 + 键位/触发短语串不分大小写子串匹配

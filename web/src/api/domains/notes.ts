@@ -118,9 +118,13 @@ export const notesGlobalApi = {
   /** 保存（title 携带即重命名；baseUpdatedAt 携带即乐观校验；tags 携带即整体
    *  替换、省略不动标签——服务端 *[]string 三态：undefined 序列化省字段=nil
    *  不改动，显式 [] 清空，非空整体替换。标签行是全量编辑面，仅标签编辑挂起
-   *  时才携 tags——纯内容保存不带，防清掉他窗/他端打的标签） */
+   *  时才携 tags——纯内容保存不带，防清掉他窗/他端打的标签）。
+   *  silentStatuses: [409]（P-20261205-1）：notes.conflict 是调用方自处置的预期
+   *  状态码——引擎保存车道先分类（假冲突静默自愈 / 真冲突挂冲突条三动作），全局
+   *  拦截器不再叠红色 toast 与 console.error（错误中心照常入账不标 silent）。
+   *  沉淀路径（useNotesDeposit）同用本方法：其 409 重试自有终态 toast，不受损 */
   save: (noteId: string, body: { content: string; title?: string; tags?: string[]; baseUpdatedAt?: string }) =>
-    api.put<{ data: MultiNote }>(`/notes/${noteId}`, body, { headers: originHeaders() }) as unknown as Promise<{ data: MultiNote }>,
+    api.put<{ data: MultiNote }>(`/notes/${noteId}`, body, { headers: originHeaders(), silentStatuses: [409] }) as unknown as Promise<{ data: MultiNote }>,
   /** 软删进回收站（幂等） */
   remove: (noteId: string) =>
     api.delete<{ message: string }>(`/notes/${noteId}`, { headers: originHeaders() }) as unknown as Promise<{ message: string }>,

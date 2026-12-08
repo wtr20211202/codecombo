@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import { createDiscreteApi } from 'naive-ui'
 import { useLayoutLockStore } from '@/stores/layoutLock'
 
 // 布局锁定 store 单测（P-20261003-180）：toggle 即时落盘 / interceptDrag 统一
@@ -47,6 +48,35 @@ describe('layoutLock store', () => {
     expect(ev.preventDefault).toHaveBeenCalledTimes(1)
     // 无事件形态（纯布尔查询的调用方）不炸
     expect(store.interceptDrag()).toBe(true)
+  })
+
+  it('锁定短路轻提示（P-20261204-2 S2②）：命中弹一次、5s 窗内不刷屏、窗后可再弹', () => {
+    vi.useFakeTimers()
+    try {
+      // 跳出先前用例占用的去重窗（shouldShowToast 模块级 lastShown 为真实时钟）
+      vi.setSystemTime(Date.now() + 10_000)
+      const discreteMock = vi.mocked(createDiscreteApi)
+      // 断言面按本用例增量取（discrete/message mock 跨用例共享，先前用例可能已弹过）
+      const warnings = () => discreteMock.mock.results.flatMap((r) => {
+        const msg = (r.value as { message?: { warning?: Mock } }).message
+        return msg?.warning?.mock.calls.map(c => c[0]) ?? []
+      })
+      const before = warnings().length
+      const store = useLayoutLockStore()
+      store.setLocked(true)
+      const ev = { preventDefault: vi.fn() }
+      expect(store.interceptDrag(ev)).toBe(true)
+      expect(warnings().slice(before)).toEqual(['布局已锁定，拖拽被禁用（顶栏锁图标可解锁）'])
+      // 窗口内连续命中（多 handler 先后短路/连续误触）不重复弹
+      store.interceptDrag(ev)
+      expect(warnings().slice(before)).toHaveLength(1)
+      // 窗口过后重新命中可再提示
+      vi.setSystemTime(Date.now() + 6_000)
+      store.interceptDrag(ev)
+      expect(warnings().slice(before)).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('body 类随动：锁定加 sc-layout-locked，解锁移除', async () => {

@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -32,7 +32,10 @@ import {
   createWriteStormTracker,
 } from './terminalWriteBackpressure'
 import { maybeToastTerminalReject } from './terminalRejectFrames'
+import { attachWakeRecovery } from './terminalWakeRecovery'
 import { recordWsLifecycle } from '../utils/wsLifecycle'
+import { recordTerminalEvent } from '../utils/terminalEventRing'
+import { serializeVisibleFrame } from '../utils/terminalFrameSnapshot'
 
 // OSC 133 帧处理纯函数、addon 装配与快捷键接线已按区块拆出
 // （P-20261002-27 巨型组件拆分第二批：terminalOscFrames / useTerminalAddons /
@@ -374,6 +377,13 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
 
   // 连接中（驱动 pane 内 loading spinner，语义同旧 tab.loading 的显示部分）
   const connecting = ref(true)
+  // spinner 翻转入环（P-20261207-2 S1）：term-pane-loading 遮挡盘的显隐是
+  // 遮挡类闪烁候选源，与 wsLifecycle 环互补——socket 开闭在 wsLifecycle 记，
+  // 遮挡语义在本环。初值 true（首次 attach 即遮挡）单独记账（watch 不含初值）
+  recordTerminalEvent('connectingOn', sessionId)
+  watch(connecting, (v) => {
+    recordTerminalEvent(v ? 'connectingOn' : 'connectingOff', sessionId)
+  })
   // 重连失败超限（驱动 pane 内「后端不可用」浮层）
   const failed = ref(false)
   // WS 已断开（含自动重连退避期）：驱动 pane 内「立即重连」浮层；onopen 撤销
@@ -411,6 +421,16 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
   // （termInstances 条目已摘，connect 的既有接管守卫够不到这根 socket）
   let headless = false
   let evictedWs: WebSocket | null = null
+
+  // LRU 重挂末帧保持（P-20261207-2 S3②）：evict 在 dispose 前序列化的可视区
+  // 快照 + 待重挂标记——connect 消费标记时先回放快照再写 [reconnecting] 行，
+  // 消除「重放期短暂空白」窗。快照在 onopen 被全量重放置换前由 reset 清除
+  // （重放是整段 scrollback 重发，不清即内容双份）；awaitingReplay 是 open 后
+  // 置换窗口的记账（网络失败改走 reconnect(isReconnect) 路径时由该分支清）。
+  // dispose 全清：pane 卸载后残留快照不得回放进下个世代的 pane
+  let remountSnapshot: string | null = null
+  let remountPending = false
+  let remountAwaitingReplay = false
 
   // resize 上报：由宿主注入（项目终端 terminalApi.resize / 远程终端各自实现）
   const reportResize = params.resizeCall
@@ -471,6 +491,9 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
       const inst = termInstances.get(sessionId)
       if (!inst) return
       inst.stormHeals = (inst.stormHeals ?? 0) + 1
+      // 风暴自愈入环（P-20261207-2 S1）：落定自愈含整视口重绘 + 抖动 resize +
+      // 权威重绘，是渲染侧闪源候选之一，与丢弃计数并排可判
+      recordTerminalEvent('stormHeal', sessionId, `dropped=${droppedInEpisode}`)
       // 一 episode 一条 warn：风暴事后可考（丢弃本身保持静默不刷控制台）
       console.warn(
         `[terminal] write backpressure: dropped ${droppedInEpisode} frame(s) during output storm, resyncing screen (session ${sessionId})`,
@@ -720,6 +743,11 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
       ws.onopen = null
       ws.onerror = null
     }
+    // dispose 前末帧快照（P-20261207-2 S3②）：可视区经 SerializeAddon 序列化，
+    // 重挂 term.open 后立即回放；失败返回 null（重挂退回现行为——空白窗+重放，
+    // 快照是纯增强非依赖）
+    remountSnapshot = serializeVisibleFrame(inst.term)
+    remountPending = true
     inst.term.dispose()
     termInstances.delete(sessionId)
     ownedTerm = null
@@ -746,8 +774,11 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
       clearTimeout(restoreFailedMarkTimer)
       restoreFailedMarkTimer = null
     }
-    // 重见恢复期显示既有 connecting spinner（重挂 connect → onopen 撤销）
-    connecting.value = true
+    // 重见恢复期不再弹 connecting spinner（P-20261207-2 S3② spinner 拆分）：
+    // term-pane-loading 遮挡盘只属于首次 attach；LRU 重挂的恢复反馈改为恢复的
+    // 终端内的同款 [reconnecting] 行（connect 写入，onopen 置换时随 reset 清除
+    // ——与网络重连行同生命周期：未连接窗可见、open 后消失），重放窗内用户
+    // 看到的是末帧快照+恢复提示行而非全屏遮挡
   }
 
   // headless 消费：与 enqueueWriteMessage 段循环的轻量半边同款（事件外抛 /
@@ -946,6 +977,10 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
     // 重放，与网络断线重连同码路径）：先收编驱逐期保留的 socket——headless
     // 管线停摆（防与新连接双份记账），socket 显式关闭防双附着泄漏
     headless = false
+    // 重挂标记消费（P-20261207-2 S3②）：只在本 connect 是重挂恢复时置位；
+    // 首次 attach（pane 挂载）为 false，走 spinner 遮挡语义不变
+    const isLruRemount = remountPending
+    remountPending = false
     if (evictedWs) {
       const stale = evictedWs
       evictedWs = null
@@ -1011,6 +1046,26 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
 
     term.open(container)
     safeFit(fitAddon, container)
+    if (isLruRemount) {
+      // 重挂恢复反馈链（P-20261207-2 S3②）：①末帧快照回放——驱逐态切回时
+      // 立即可见上帧文本（快照窗=term.open 到 onopen，本 RTT 内不再空白）；
+      // ②同款 [reconnecting] 行（现状机制复用、非遮挡信号）：恢复窗内用户
+      // 有诚实反馈，onopen 置换全量重放时随 reset 清除（网络重连行同生命周期）。
+      // 快照此刻只写不清——remountSnapshot 留待 onopen reset 时一并清账；
+      // 该窗口内键入按 WS 未开语义丢弃（现状同），重放完成后可重输
+      remountAwaitingReplay = true
+      recordTerminalEvent(
+        'lruRemount',
+        sessionId,
+        `snapshot=${remountSnapshot ? 'kept' : 'none'} reconnectingLine=1`,
+      )
+      if (remountSnapshot) {
+        try {
+          term.write(remountSnapshot)
+        } catch { /* silent-by-design: 快照回放失败退回空白窗+重放现行为 */ }
+      }
+      term.write(`\r\n\x1b[33m[${t('terminal.reconnecting', { delay: 0, attempt: 0, max: 0 })}]\x1b[0m\r\n`)
+    }
     // 双 RAF 补一次（v-show 刚切换时 container 可能未 layout 完）
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -1155,6 +1210,10 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
           armTimer = null
         }
         termInstance.reset()
+        // LRU 重挂末帧的记账清零（P-20261207-2 S3②）：网络失败把重挂改道到本
+        // 重连分支时，快照/占位标记随 reset 一并清账（重放即全量重发的起点）
+        remountSnapshot = null
+        remountAwaitingReplay = false
         // 鼠标上报模式软清零（P-20261106-6）：reset 清 xterm 自身模式，会话
         // 追踪集合同步归零——重放流携带的 DECSET 随后经 handler 重新记账，
         // 提示条与 xterm 实际鼠标模式保持一致（保留 Map 条目，见 composable 注）
@@ -1175,6 +1234,16 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
         // 断档锚点同步清零（P-20261005-233）：首次附着无「断开前」可言——服务端
         // G 帧仍会到达，无锚点即不标记（全新页面加载/pane 重挂的场景）
         reconnectGapAnchor = null
+        // LRU 重挂占位帧让位全量重放（P-20261207-2 S3②）：重放字节随 open 后
+        // 立刻到达，reset 清掉末帧快照与 [reconnecting] 行防双份内容——快照窗
+        // =term.open 到本 onopen，窗内用户看到的始终是末帧而非空白
+        if (remountAwaitingReplay) {
+          remountAwaitingReplay = false
+          remountSnapshot = null
+          try {
+            termInstance.reset()
+          } catch { /* silent-by-design: 置换失败退回双份内容的旧观感，不阻断连接 */ }
+        }
         const dims = fit.proposeDimensions()
         if (dims && dims.cols >= 20 && dims.rows >= 2) {
           queueResize(dims.rows, dims.cols, /* silent */ false)
@@ -1349,9 +1418,19 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
   }
   window.addEventListener('focus', onWindowFocusRetry)
 
+  // 唤醒恢复（P-20261203-3）：visibilitychange→visible / online 到来即收口
+  // retry（failed/disconnected 态此前只能等 window focus 或退避定时器——
+  // 部分浏览器同窗口切回 tab 不派发 focus）。接线语义收口 terminalWakeRecovery
+  const detachWakeRecovery = attachWakeRecovery({
+    isFailed: () => failed.value,
+    isDisconnected: () => disconnected.value,
+    retry,
+  })
+
   // 彻底释放：close ws / disconnect observer / dispose term / 移出共享 Map
   function dispose(): void {
     window.removeEventListener('focus', onWindowFocusRetry)
+    detachWakeRecovery()
     imagePasteDetach?.()
     imagePasteDetach = null
     if (armTimer !== null) {
@@ -1363,6 +1442,11 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
       restoreFailedMarkTimer = null
     }
     replayFailedPending = null
+    // LRU 重挂末帧簿记随 pane 卸载清账（P-20261207-2 S3②）：残留快照不得回放
+    // 进下个世代的 pane（重挂标记同理——卸载即无「待重挂」可言）
+    remountSnapshot = null
+    remountPending = false
+    remountAwaitingReplay = false
     sessionsWithOutput.delete(sessionId)
     commandOutputLines.delete(sessionId)
     commandPromptGen.delete(sessionId)
@@ -1408,5 +1492,8 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
     reconnect,
     flushPendingWrites,
     dispose,
+    // 隐藏 pane 写入积压字节读数（P-20261207-2 S3①）：可见性自愈去重守卫在
+    // flush 调用前取样——「隐藏期有回放绝不跳」的权威判据
+    pendingWriteBytes: () => deferredWrites.bytes,
   }
 }

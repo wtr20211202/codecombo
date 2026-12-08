@@ -20,6 +20,7 @@
 
 import { safeStorage } from './storage'
 import { getWsLifecycleEntries, clearWsLifecycle, type WsLifecycleEntry } from './wsLifecycle'
+import { getTerminalEventEntries, clearTerminalEvents, type TerminalEventEntry } from './terminalEventRing'
 import { diagErrorClassOf, sanitizeMessage, sanitizeUrlPath, truncateChars, type DiagErrorClass } from './diagSanitize'
 
 export const DIAG_SCHEMA_VERSION = 1
@@ -98,6 +99,11 @@ export interface BrowserDiagnosticsPayload {
   page: BrowserDiagnosticsPage
   entries: DiagEntry[]
   ws: WsLifecycleEntry[]
+  /** pane 级终端事件环（P-20261207-2 S2）：本地 Blob 导出 80 条全量；
+   *  P-20261207-3 起另有 server 腿——buildTerminalEventsReport 裁剪最新 50 条
+   *  经 POST /api/system/diagnostics/terminal-events 进诊断包（client-report
+   *  的 Go typed 白名单仍不携带，不混入 browser.json） */
+  terminalEvents: TerminalEventEntry[]
   resource: DiagResourceEntry[]
   /** 任一环/字节上限触发截断（从最旧丢） */
   truncated: boolean
@@ -322,13 +328,14 @@ export function clearDiagSnapshot(): void {
   snapshotWriteFailed = false
 }
 
-/** 全清（错误中心清空/实例切换）：内存环 + 快照 + WS 环 */
+/** 全清（错误中心清空/实例切换）：内存环 + 快照 + WS 环 + 终端事件环 */
 export function clearBrowserDiagnostics(): void {
   entries = []
   resources = []
   entryEvicted = false
   clearDiagSnapshot()
   clearWsLifecycle()
+  clearTerminalEvents()
 }
 
 // ── 捕获口（installBrowserDiagnostics 幂等安装）───────────────────────────
@@ -439,6 +446,7 @@ export function buildBrowserDiagnosticsPayload(): BrowserDiagnosticsPayload {
     page: resolvePage(),
     entries: kept.map((e) => ({ ...e })),
     ws: getWsLifecycleEntries(),
+    terminalEvents: getTerminalEventEntries(),
     resource: resources.map((r) => ({ ...r })),
     truncated: entryEvicted,
     silentCount,
@@ -454,6 +462,10 @@ export function buildBrowserDiagnosticsPayload(): BrowserDiagnosticsPayload {
   }
   while (payload.ws.length > 0 && byteLength(json) > DIAG_PAYLOAD_BYTE_LIMIT) {
     payload.ws.pop()
+    json = JSON.stringify(payload)
+  }
+  while (payload.terminalEvents.length > 0 && byteLength(json) > DIAG_PAYLOAD_BYTE_LIMIT) {
+    payload.terminalEvents.pop()
     json = JSON.stringify(payload)
   }
   while (payload.resource.length > 0 && byteLength(json) > DIAG_PAYLOAD_BYTE_LIMIT) {
@@ -512,6 +524,38 @@ export function buildServerClientReport(payload: BrowserDiagnosticsPayload): Ser
     },
     entries: payload.entries.slice(0, DIAG_SERVER_ENTRY_LIMIT).map((e) => ({ ...e })),
     ws: payload.ws.slice(0, DIAG_SERVER_ENTRY_LIMIT).map((w) => ({ ...w })),
+  }
+}
+
+// ── 终端事件取证裁剪（P-20261207-3，client-report 同族 server 作用域）──────
+// POST /api/system/diagnostics/terminal-events 的载荷 = pane 级终端事件环的
+// server 作用域裁剪版（最新 50 条）。与本地 Blob（terminalEvents 节 80 条全量）
+// 共用同一单次构造的入参 payload——截断在构造处统一，口径差异如实注记：
+// 本地 Blob 保全量（80），POST 取最新 50（防 payload 膨胀；服务端 ≤50 兜底，
+// unshift 序 slice 前 50 就是最新 50）。sessionId/detail 已在捕获点脱敏
+// （sanitizeTerminalSessionId / 固定词汇表 detail），这里只做拷贝与截界。
+
+/** terminal-events 载荷 schemaVersion（独立于 DIAG_SCHEMA_VERSION——两载荷各自演进） */
+export const TERMINAL_EVENTS_SCHEMA_VERSION = 1
+/** server 作用域终端事件上限（服务端 diagTerminalEventsListLimit=50 同值兜底） */
+export const DIAG_SERVER_TERMINAL_EVENT_LIMIT = 50
+
+/** POST /api/system/diagnostics/terminal-events 的载荷形状（= 服务端 typed 白名单镜像） */
+export interface ServerTerminalEventsPayload {
+  schemaVersion: number
+  generatedAt: string
+  events: TerminalEventEntry[]
+}
+
+/**
+ * 本地载荷 → 终端事件 server 作用域裁剪版（最新 50 条）。入参是已构造好的
+ * 本地 payload（单次构造纪律：与本地 Blob / client-report 同源快照）。
+ */
+export function buildTerminalEventsReport(payload: BrowserDiagnosticsPayload): ServerTerminalEventsPayload {
+  return {
+    schemaVersion: TERMINAL_EVENTS_SCHEMA_VERSION,
+    generatedAt: payload.generatedAt,
+    events: payload.terminalEvents.slice(0, DIAG_SERVER_TERMINAL_EVENT_LIMIT).map((e) => ({ ...e })),
   }
 }
 

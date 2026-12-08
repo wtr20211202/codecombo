@@ -283,6 +283,13 @@ func RegisterRoutes(r *gin.Engine, dev ...bool) RouteTable {
 		// 采集器同时被 CLI `codecombo diagnostics` 复用；clientReport=1 条件
 		// 关联 5 分钟会话窗内的浏览器侧报告（P-20261126-2 S2）
 		api.GET("/system/diagnostics/export", system.DiagnosticsExport)
+		// 自动快照读取面（P-20261127-6 S5）：周期落盘的内存态证据存档清单 +
+		// 最新一份直取——agent 判读崩溃问题时先拉快照对比（崩溃后第一时间取证
+		// 而非等手动导出）。组中间件四件套承担鉴权（与 export 同级管理面）；
+		// latest 只服务服务端解析的固定文件名，无按名遍历面；盘上无快照/坏文件
+		// → 404 JSON absent+reason（读方容错降级，绝不 500）
+		api.GET("/system/diagnostics/auto-snapshots", system.DiagnosticsAutoSnapshots)
+		api.GET("/system/diagnostics/auto-snapshots/latest", system.DiagnosticsAutoSnapshotLatest)
 		// 浏览器侧诊断报告上传（P-20261126-2 P-2b）：「导出浏览器诊断」本地
 		// 下载保底后异步附带上传的 server 作用域裁剪版（entries 最新 50/无
 		// resource/无 UA），供下一次导出以 state/browser.json 入包——证据面
@@ -294,6 +301,17 @@ func RegisterRoutes(r *gin.Engine, dev ...bool) RouteTable {
 		api.POST("/system/diagnostics/client-report", mw.RateLimitMiddleware(30, func(c *gin.Context) string {
 			return c.ClientIP()
 		}), system.PostDiagnosticsClientReport)
+
+		// 浏览器侧终端事件取证上传（P-20261207-3）：「导出诊断包」同批附带
+		// 上传的 pane 级终端事件环裁剪版（最新 50 条；本地 Blob 仍 80 条全量），
+		// 供下一次导出以 state/terminal-events.json 入包——终端闪烁取证从
+		// 「本机 Blob 人搬文件」升级为「5min 窗口内 agent/中央直读」。鉴权/
+		// RateLimit/256KB/JSON 415/typed 白名单/会话窗全部沿 client-report
+		// 同族（sid 复用语义见 diagnosticsterminalevents.go）；UI 内部写面非
+		// agent 能力端点（manual_routes_test 白名单登记缘由）
+		api.POST("/system/diagnostics/terminal-events", mw.RateLimitMiddleware(30, func(c *gin.Context) string {
+			return c.ClientIP()
+		}), system.PostDiagnosticsTerminalEvents)
 
 		// 本机环境体检（P-20261003-317）：聚合既有环境信号为一张只读体检单
 		//（git/git-lfs/tmux/agent 运行时/端口注册表/buildInfo/数据盘水位，

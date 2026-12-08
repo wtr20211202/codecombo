@@ -1,8 +1,6 @@
 package diagnostics
 
 import (
-	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,35 +8,8 @@ import (
 	"time"
 )
 
-// P-20261124-1 契约：请求环阈值/时间线解析/签名去重/大文件红线/注入面缺席语义
-
-func TestRequestRingOnlyKeepsSlowErrorPanic(t *testing.T) {
-	ResetTimelineForTesting()
-	t.Cleanup(ResetTimelineForTesting)
-	// 快请求被丢弃
-	RecordRequest(RequestRecord{Route: "/api/fast", DurationMS: 10, Status: 200})
-	if got := RequestsSnapshot(); len(got) != 0 {
-		t.Fatalf("fast request must not enter the ring: %+v", got)
-	}
-	// 慢 / 5xx / panic 三种都入环
-	RecordRequest(RequestRecord{Route: "/api/slow", DurationMS: 1500, Status: 200})
-	RecordRequest(RequestRecord{Route: "/api/err", DurationMS: 5, Status: 503})
-	RecordRequest(RequestRecord{Route: "/api/panic", DurationMS: 5, Status: 500, Panic: true})
-	if got := RequestsSnapshot(); len(got) != 3 {
-		t.Fatalf("ring size = %d, want 3", len(got))
-	}
-	// 容量覆盖式：超过 200 只留最新
-	for i := 0; i < requestRingCapacity+5; i++ {
-		RecordRequest(RequestRecord{Route: "/api/x", DurationMS: 1001, Status: 200})
-	}
-	got := RequestsSnapshot()
-	if len(got) != requestRingCapacity {
-		t.Fatalf("ring size = %d, want %d", len(got), requestRingCapacity)
-	}
-	if doc := renderRequestsJSON(time.Now(), nil); strings.Contains(doc, "query=") || strings.Contains(doc, "body=") {
-		t.Fatal("requests.json must never carry query/body fields")
-	}
-}
+// loganalysi 单元测试（P-20261127-2 按编排单元重组：轮次命名文件退役，
+// 函数体零改动搬运；单测仍走白盒，不加公共 API）
 
 func TestParseGinLineQuotedSlog(t *testing.T) {
 	line := `time=2026-11-24T21:37:01Z level=INFO msg="[GIN] 2026/11/24 - 21:37:01 | 200 |   2m33s |    192.168.1.5 | GET      \"/api/share?token=SECRET\" rid=abc123def456"`
@@ -112,78 +83,6 @@ func TestErrorSignatureDedupe(t *testing.T) {
 	}
 }
 
-func TestRunDeadlineTimeout(t *testing.T) {
-	v, timedOut := runDeadline(time.Now().Add(20*time.Millisecond), func() int {
-		time.Sleep(300 * time.Millisecond)
-		return 7
-	})
-	if !timedOut || v != 0 {
-		t.Fatalf("expected timeout with zero value, got %d timedOut=%t", v, timedOut)
-	}
-	// 未超时路径
-	v, timedOut = runDeadline(time.Now().Add(time.Second), func() int { return 9 })
-	if timedOut || v != 9 {
-		t.Fatalf("expected 9, got %d timedOut=%t", v, timedOut)
-	}
-	// 零值 deadline = 不设限
-	v, timedOut = runDeadline(time.Time{}, func() int { return 11 })
-	if timedOut || v != 11 {
-		t.Fatalf("zero deadline must run synchronously, got %d", v)
-	}
-}
-
-func TestMissingIPs(t *testing.T) {
-	got := missingIPs([]string{"10.0.0.5", "10.0.0.6", "192.168.1.9"}, []string{"10.0.0.5", "127.0.0.1"})
-	if strings.Join(got, ",") != "10.0.0.6,192.168.1.9" {
-		t.Fatalf("missingIPs = %v", got)
-	}
-	if missingIPs(nil, []string{"1.1.1.1"}) != nil {
-		t.Fatal("no SAN -> nil, not a flood of false 'missing' entries")
-	}
-}
-
-func TestLargeFilesDataDirNamesNeverListed(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "data", "master-key"), []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "logs", "big.log"), []byte(strings.Repeat("x", 4096)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, files := collectStorage(dir, nil, NewRedactor(dir, true), time.Now(), time.Time{})
-	if files.DataFiles != 1 {
-		t.Fatalf("data files = %d, want 1", files.DataFiles)
-	}
-	out := renderLargeFilesJSON(files, dir, NewRedactor(dir, true))
-	if strings.Contains(out, "master-key") {
-		t.Fatalf("data/ file name leaked into large-files.json:\n%s", out)
-	}
-	if !strings.Contains(out, "big.log") {
-		t.Fatalf("normal log must be listed:\n%s", out)
-	}
-}
-
-func TestInjectedSectionsSkippedWhenAbsent(t *testing.T) {
-	ResetTimelineForTesting()
-	t.Cleanup(ResetTimelineForTesting)
-	if got := renderShareHealthJSON(nil); !strings.Contains(got, `"skipped"`) {
-		t.Fatalf("absent share health must be skipped: %s", got)
-	}
-	if got := renderSelfProbeJSON(nil); !strings.Contains(got, "skipped") {
-		t.Fatalf("absent self-probe must be skipped: %s", got)
-	}
-	doc := renderStallsJSON(time.Now(), nil)
-	if !strings.Contains(doc, `"status": "skipped"`) {
-		t.Fatalf("watchdog not started must be skipped: %s", doc)
-	}
-}
-
 func TestSlowRequestsRenderingDropsQuery(t *testing.T) {
 	a := newAnalyzer(NewRedactor(t.TempDir(), true))
 	a.slow = []slowRequest{{
@@ -200,6 +99,9 @@ func TestSlowRequestsRenderingDropsQuery(t *testing.T) {
 		t.Fatalf("durationMs missing:\n%s", out)
 	}
 }
+
+// 连续 gap 合并：多文件时间轴交叉/窗口切段会为同一段静默各报一次，
+// 合并后只留一条（start 取最早、end 取最晚、上下文取后段）
 
 // 连续 gap 合并：多文件时间轴交叉/窗口切段会为同一段静默各报一次，
 // 合并后只留一条（start 取最早、end 取最晚、上下文取后段）
@@ -221,6 +123,8 @@ func TestMergeGaps(t *testing.T) {
 		t.Fatalf("context must keep first-before and last-after: %+v", out[0])
 	}
 }
+
+// 窗口边界的伪 gap：头窗口末尾与尾窗口开头之间隔着被省略的中段，不能算停顿
 
 // 窗口边界的伪 gap：头窗口末尾与尾窗口开头之间隔着被省略的中段，不能算停顿
 func TestWindowedAnalysisDoesNotInventSeamGap(t *testing.T) {
@@ -250,47 +154,3 @@ func TestWindowedAnalysisDoesNotInventSeamGap(t *testing.T) {
 
 // 采集报告契约：Plan 产出的 manifest 带 deep 字段（增量契约），
 // collection-report 记录探针五态且带 logWrite 段
-func TestPlanDeepManifestAndCollectionReport(t *testing.T) {
-	dir, now := fixtureDir(t)
-	b, err := Plan(context.Background(), Options{DataDir: dir, Version: "9.9.9", Now: now, Mask: true, Deep: true})
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	if !b.Manifest.Deep {
-		t.Fatal("manifest.deep must be true for deep collection")
-	}
-	byName := map[string]Entry{}
-	for _, e := range b.Manifest.Entries {
-		byName[e.Name] = e
-	}
-	for _, want := range []string{
-		"state/requests.json", "state/stalls.json", "state/host.json", "state/host-history.json",
-		"state/net.json", "state/tls.json", "state/share-health.json", "state/self-probe.json",
-		"state/large-files.json", "state/collection-report.json",
-	} {
-		if e := byName[want]; e.Status != StatusDerived {
-			t.Fatalf("%s status = %q, want derived", want, e.Status)
-		}
-	}
-	var report reportDoc
-	for _, e := range b.entries {
-		if e.meta.Name != "state/collection-report.json" {
-			continue
-		}
-		if err := json.Unmarshal(e.content, &report); err != nil {
-			t.Fatalf("collection-report invalid json: %v", err)
-		}
-	}
-	if !report.Deep || report.BudgetMS <= 0 {
-		t.Fatalf("collection-report header off: deep=%t budgetMs=%d", report.Deep, report.BudgetMS)
-	}
-	if len(report.Probes) == 0 {
-		t.Fatal("collection-report must list probes")
-	}
-	if report.LogWrite == nil {
-		t.Fatal("collection-report must carry the logWrite probe")
-	}
-	if b.Manifest.SchemaVersion != 1 {
-		t.Fatalf("schemaVersion = %d, want 1 (incremental contract)", b.Manifest.SchemaVersion)
-	}
-}

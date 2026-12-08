@@ -17,6 +17,7 @@ import {
 import { useContextWarnStore, CONTEXT_WARN_MIN, CONTEXT_WARN_MAX } from '../../stores/contextWarn'
 import { LOW_REMAINING_PCT } from '../../utils/sessionRelay'
 import { normalizeExternalAccessUrl } from '../../utils/networkAddress'
+import { clearBadgePos } from '../../utils/approvalBadgePos'
 import { copyText } from '../../utils/clipboard'
 import { OPS_ATOM_IDS, useOpsAtomPrefs, type FrontendAtomId } from '../../stores/opsAtomPrefs'
 import { confirmDialog } from '../../composables/useDialog'
@@ -170,6 +171,13 @@ const approval24hHint = computed(() => {
   }
   return t('settings.agentApprovalMode24hHint')
 })
+/** 放行徽标收起色点位置复位（P-20261203-2 评审 M1）：拖动属设备本地 UI 摆放，
+ * 即时生效不入「保存」链——清除后在场色点（若有）经共享模块 ref 即帧回默认
+ * 锚点，下次收起不再出现在记忆位 */
+function resetApprovalBadgePos(): void {
+  clearBadgePos()
+  message.success(t('settings.approvalBadgePosResetDone'))
+}
 // ============== 运行时状态区（B5）：可用性/版本/安装命令 ==============
 interface RuntimeStatus { name: string; displayName?: string; available: boolean; version: string; defaultCommand: string; customCommand: string }
 const agentRuntimes = ref<RuntimeStatus[]>([])
@@ -763,6 +771,18 @@ defineExpose({ load, save, isDirty })
         style="width: 220px"
         :options="agentApprovalModeOptions"
       />
+      <!-- 放行徽标收起色点位置复位（P-20261203-2 评审 M1）：色点拖动属设备本地
+           摆放，复位入口放档位旁而非色点双击——双击与「点击恢复胶囊」同元素
+           互斥（第二击会误开设置直达） -->
+      <n-button
+        size="tiny"
+        quaternary
+        data-testid="settings-approval-badge-pos-reset"
+        :title="t('settings.approvalBadgePosResetTitle')"
+        @click="resetApprovalBadgePos"
+      >
+        {{ t('settings.approvalBadgePosReset') }}
+      </n-button>
       <!-- 放行 24h 档位提示：在档显剩余时限，改选显保存即起算说明
            （P-20261003-316：时限档位的到期语义就地可见） -->
       <div

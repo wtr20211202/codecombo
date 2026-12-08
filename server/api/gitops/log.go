@@ -148,9 +148,10 @@ func SearchLog(c *gin.Context) {
 		return
 	}
 
-	// limit 可选（服务端默认 200 上限）
+	// limit 可选（服务端默认 200 上限）；branch 可选（P-20261130-1）：非空按分支
+	// 收窄，空保持 --all 全分支（既有消费者不传=行为不变）
 	limit, _ := strconv.Atoi(c.Query("limit"))
-	commits, err := git.SearchLog(p.Path, query, limit)
+	commits, err := git.SearchLog(p.Path, query, limit, c.Query("branch"))
 	respondCommits(c, p.Path, commits, err, "Log operation failed")
 }
 

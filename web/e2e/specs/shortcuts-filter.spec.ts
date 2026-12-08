@@ -34,9 +34,10 @@ test.describe('快捷键帮助面板过滤', () => {
     await openProjectPage(page)
     const { help, filter } = await openHelp(page)
 
-    // 基线：6 个分组全量显示（全局/编辑器/终端/审批等待/大屏辅助组/鼠标与拖拽，
-    // P-20261003-99 增审批等待组、P-20261005-184 增鼠标与拖拽组）
-    await expect(help.locator('.sc-help-group')).toHaveCount(6)
+    // 基线：8 个分组全量显示（全局/编辑器/终端/笔记面板/文件树/审批等待/大屏
+    // 辅助组/鼠标与拖拽，P-20261003-99 增审批等待组、P-20261005-184 增鼠标与
+    // 拖拽组、P-20261107-5 增笔记面板组、P-20261204-1 增文件树组）
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
 
     // 「终端」命中全局组（显示/隐藏终端面板等）、终端组与鼠标组（中键关终端签/
     // 拖文件进终端/广播多选）——三组保留，无命中的编辑器组、审批等待组与
@@ -59,7 +60,7 @@ test.describe('快捷键帮助面板过滤', () => {
 
     // 清空恢复全量
     await filter.fill('')
-    await expect(help.locator('.sc-help-group')).toHaveCount(6)
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
   })
 
   test('Esc 两段式：首次清空过滤面板不关，二次关闭', async ({ page }) => {
@@ -73,7 +74,7 @@ test.describe('快捷键帮助面板过滤', () => {
     await page.keyboard.press('Escape')
     await expect(help).toBeVisible()
     await expect(filter).toHaveValue('')
-    await expect(help.locator('.sc-help-group')).toHaveCount(6)
+    await expect(help.locator('.sc-help-group')).toHaveCount(8)
     await expect(filter).toBeFocused()
 
     // Esc #2：过滤已空，放行 naive closeOnEsc 关面板

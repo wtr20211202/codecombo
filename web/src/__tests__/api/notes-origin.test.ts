@@ -74,4 +74,20 @@ describe('notesGlobalApi 回声抑制 nonce 头（P-20261111-4 S1）', () => {
     expect(notesOriginNonce()).not.toBe(a) // 重置后换新
     expect(notesOriginNonce()).toMatch(/^notes-/)
   })
+
+  it('save 声明 silentStatuses:[409]（P-20261205-1）——notes.conflict 由引擎自处置；其余写方法不声明', async () => {
+    putMock.mockResolvedValue({ data: { id: 'n1', title: '', content: '', createdAt: '', updatedAt: '' } })
+    postMock.mockResolvedValue({ data: { id: 'n1', title: '', content: '', createdAt: '', updatedAt: '' } })
+    deleteMock.mockResolvedValue({ message: 'ok' })
+    await notesGlobalApi.save('n1', { content: 'c' })
+    await notesGlobalApi.create({ title: 't' })
+    await notesGlobalApi.remove('n1')
+    await notesGlobalApi.restore('n1')
+    const configOf = (mock: ReturnType<typeof vi.fn>, call = 0) =>
+      mock.mock.calls[call]?.[mock.mock.calls[call].length - 1] as { silentStatuses?: number[] }
+    expect(configOf(putMock, 0).silentStatuses).toEqual([409])
+    expect(configOf(postMock, 0).silentStatuses).toBeUndefined() // create 不会 409
+    expect(configOf(deleteMock, 0).silentStatuses).toBeUndefined()
+    expect(configOf(postMock, 1).silentStatuses).toBeUndefined() // restore 幂等
+  })
 })

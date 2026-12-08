@@ -99,6 +99,17 @@ export function useTerminalTabs(params: UseTerminalTabsParams) {
         })
       }
       activeTabId.value = data.id
+      // 新建即聚焦（P-20261127-4，Ctrl+` 三态配套的 Ctrl+Shift+` 新建链核查补齐）：
+      // 对标 selectTab 的 nextTick+focus 先例——新 tab 的 TerminalPane 随渲染挂载
+      // 后聚焦 xterm（此前不聚焦，要鼠标点一下才能键入）。全部新建入口（tab 条
+      // + 钮/命令面板/Ctrl+Shift+` 键位/目录直达 openInTerminal）同链同享
+      nextTick(() => {
+        const inst = termInstances.get(data.id)
+        if (inst) {
+          safeFitInstance(inst)
+          inst.term.focus()
+        }
+      })
       // TerminalPane 随 tabs 数组渲染挂载并自行发起连接，无需在此显式 connect
     } catch {
       // 拦截器已弹专属文案 + 写 Console

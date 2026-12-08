@@ -49,6 +49,7 @@
     "GET /assets/addon-image.js": "分享访客页 vendored 资产（P-20261122-1 观看侧四件，SC.unfiltered 条件挂载）——xterm image 协议，同上",
     "GET /assets/JetBrainsMono-Regular.woff2": "分享访客页 vendored 终端字体（P-20261107-4，OFL）——访客页 @font-face 直载，同上",
     "GET /assets/JetBrainsMono-Bold.woff2": "分享访客页 vendored 终端字体粗体（P-20261107-4，OFL）——同上",
-    "GET /api/share/:token/direct": "申请批准路径状态投影（P-20261024-1，P-20261121-1 统一收编后语义=申请通道在场/在途申请/持权）——agent 可编程消费面（管理面轮询走 GET /api/share 行 direct.* 投影，shareApi.getDirect 客户端方法已删）"
+    "GET /api/share/:token/direct": "申请批准路径状态投影（P-20261024-1，P-20261121-1 统一收编后语义=申请通道在场/在途申请/持权）——agent 可编程消费面（管理面轮询走 GET /api/share 行 direct.* 投影，shareApi.getDirect 客户端方法已删）",
+    "GET /api/system/diagnostics/auto-snapshots/latest": "自动快照最新一份下载直链（P-20261127-6）：诊断面板「下载最新快照」经 utils/directDownload 同源 <a download> 直链（diagnosticsApi.latestAutoSnapshotUrl 构造，锁 cookie 载体），不经 axios domains；清单 GET /api/system/diagnostics/auto-snapshots 已由 diagnosticsApi.autoSnapshots 消费"
   }
 }

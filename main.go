@@ -868,6 +868,9 @@ timeline + host/TLS/net forensics) into a zip. Works without the service running
 		Deep:        deep,
 		TLSCertFile: certFile,
 		TLSEnabled:  tlsOn,
+		// 自动快照附带默认开（P-20261127-6）：盘上快照是落盘证据，离线采集
+		// 同样带走最近一份（服务挂死拿不到 API 包时，它常常是唯一幸存证据）
+		AutoSnapshot: true,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: diagnostics collection failed: %v\n", err)

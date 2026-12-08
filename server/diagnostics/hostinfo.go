@@ -289,3 +289,29 @@ func journalSample(p PlatformInfo) string {
 	}
 	return ""
 }
+
+// hostinfoStep 编排单元④a（P-20261127-2）：宿主面+进程自观测（两者共用
+// host.json 的 process 段，拆开会让账本条目 proc:host/proc:process 分家）。
+// 载荷落黑板 host，消费方是装配段 state/host.json。
+type hostinfoStep struct{}
+
+func (hostinfoStep) id() string       { return "hostinfo" }
+func (hostinfoStep) kind() string     { return "proc" }
+func (hostinfoStep) phase() stepPhase { return phaseMain }
+
+func (hostinfoStep) run(env *stepEnv) {
+	// 宿主/网络/TLS（P-20261124-1 S3①③②）+ 进程自观测跨平台（P-20261126-3 S2）：
+	// host.json process 段三平台装配（Windows=GetProcessTimes/psapi/toolhelp、
+	// Linux=/proc、darwin=ps best-effort；口径差异在 basis 字段）
+	host := collectHostInfo(env.ctx, runtimeGOOS(), env.opts.DataDir, env.opts.ProjectRoots, env.red, env.opts.Now)
+	proc, procOK := collectProcessSection()
+	host.Process = &proc
+	env.board.host = host
+	env.report.Add(ProbeResult{ID: "proc:host", Kind: "proc", Status: hostStatus(host), Note: hostNote(host)})
+	procStatus := ProbeOK
+	if !procOK {
+		procStatus = ProbeSkipped
+	}
+	env.report.Add(ProbeResult{ID: "proc:process", Kind: "proc", Status: string(procStatus),
+		Note: "process self-observation (" + runtimeGOOS() + "): " + host.Process.Note})
+}

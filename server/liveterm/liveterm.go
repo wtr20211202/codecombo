@@ -54,6 +54,11 @@ type LiveSession interface {
 	OnOutput(handler func(data []byte)) (unregister func())
 	// CaptureScrollback 回看历史（订阅播种；tmux capture-pane / native 环形缓冲）
 	CaptureScrollback(maxLines int) ([]byte, error)
+	// AttachReplay attach 链语义种子合成（P-20261207-1）：tmux 会话返回
+	// 历史+可视屏线性 CRLF+真实光标 CUP 的标准 VT 字节；native 返回
+	// terminal.ErrAttachReplayUnsupported（seedFor 据此回落 CaptureScrollback——
+	// 环形缓冲原始 \r\n 字节本就线性正确）。合成形态见 terminal.ComposeAttachSeed
+	AttachReplay(maxLines int) ([]byte, error)
 	// Size 会话当前终端尺寸（SSE hello 帧供访客页初始化 xterm 网格）
 	Size() (cols, rows uint16)
 	// DisplayName 会话当前显示名（P-20261118-9：SSE rename 帧源——主人侧改名
@@ -395,12 +400,12 @@ func (h *Hub) wire(token, sessionID string, unfiltered bool) *feed {
 		f.end()
 		return f
 	}
-	// tap 注册在播种之后：播种（遮蔽化的 scrollback 回看；未过滤馈线原样）
+	// tap 注册在播种之后：播种（遮蔽化的 attach 链种子；未过滤馈线原样）
 	// 先进尾流，实时字节自注册起接续——种子在前、直播在后，时序与终端真实
 	// 输出一致。注册与播种之间的极窄窗口丢字节属可接受 MVP 误差（重连重播种自愈）
-	if sb, err := sess.CaptureScrollback(seedScrollbackLines); err == nil && len(sb) > 0 {
+	if seed := seedFor(sess, seedScrollbackLines); len(seed) > 0 {
 		f.mu.Lock()
-		f.appendTail(f.filter(sb))
+		f.appendTail(f.filter(seed))
 		f.mu.Unlock()
 	}
 	cancel := sess.OnOutput(f.onOutput)

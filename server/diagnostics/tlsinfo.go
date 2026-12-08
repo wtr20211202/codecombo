@@ -303,3 +303,24 @@ func isTLSHandshakeLine(line string) bool {
 		strings.Contains(lower, "unknown certificate") ||
 		strings.Contains(lower, "x509:")
 }
+
+// tlsinfoStep 编排单元④c（P-20261127-2）：证书公钥元数据 + 包内日志的 TLS
+// 握手错误摘要（摘要消费黑板 ①raw 与 ③journal 样本——数据流形状在此复述）。
+// 载荷落黑板 tlsDoc/tlsSummary，消费方是装配段 state/tls.json / tls-summary.txt。
+type tlsinfoStep struct{}
+
+func (tlsinfoStep) id() string       { return "tlsinfo" }
+func (tlsinfoStep) kind() string     { return "file" }
+func (tlsinfoStep) phase() stepPhase { return phaseMain }
+
+func (tlsinfoStep) run(env *stepEnv) {
+	env.board.tlsDoc = collectTLS(env.opts, env.red)
+	env.report.Add(ProbeResult{ID: "tls:cert", Kind: "file", Status: tlsStatus(env.board.tlsDoc), Note: env.board.tlsDoc.Reason})
+	summary, count, files := collectTLSSummary(env.opts, env.board.raw, journalSample(env.board.platform), env.red)
+	env.board.tlsSummary = summary
+	env.report.Add(ProbeResult{
+		ID: "analysis:tls-summary", Kind: "analysis", Status: "ok", Deep: env.opts.Deep,
+		Bytes: int64(len(summary)),
+		Note:  fmt.Sprintf("scanned=%d files, handshakeErrorLines=%d", files, count),
+	})
+}

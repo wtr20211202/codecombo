@@ -5,6 +5,9 @@ import { API_BASE } from '../../tests/api-base'
 // 文件树 F2 重命名快捷键（P-20261001-23）：
 //   - 范围限定：焦点在 .tree-list 内且存在选中节点才响应；无选中不出现行内输入
 //   - 选中 → F2 → 行内编辑预填旧名 → 改名成功（与右键「重命名」同一入口）
+//   - 键位可发现性（P-20261204-1）：原 .tree-list 容器级「F2 重命名」hover title
+//     已删（title 冒泡抢占长文件名的全名悬浮），文件/目录行 .item-name 补全路径
+//     title、ShortcutsHelp 文件树组登记 F2（files 作用域）
 // 探针建在 simple-coding 仓库 docs/ 下（同 file-tree-context.spec，探针名不同
 // 避免并行/残留互踩）。beforeAll/afterAll 统一播种清理。
 const PROBE_DIR = 'docs'
@@ -123,5 +126,45 @@ test.describe('文件树 F2 重命名', () => {
 
     await expect(page.locator('.item-name').filter({ hasText: /^e2e-f2-probe-renamed\.md$/ })).toBeVisible({ timeout: 5000 })
     await expect(page.locator('.item-name').filter({ hasText: /^e2e-f2-probe\.md$/ })).toHaveCount(0)
+  })
+
+  test('悬浮行名显示全路径 title，容器不再冒泡 F2 提示（P-20261204-1）', async ({ page }) => {
+    await enterProject(page)
+
+    // 根级 README.md 与 docs 目录：恒在场首层条目（enterProject 的可见性锚点同款），
+    // 刻意不依赖上方改名用例的探针生命周期（声明序在其后，探针可能已被改名）。
+    // title 断言读 DOM 属性——OS 原生悬浮气泡渲染不可测，属性即浏览器悬浮内容的
+    // 唯一事实源；悬浮动作尽力执行不锚定（虚拟列表重渲染竞态下行可能瞬移），
+    // 断言超时放宽到 15s 逐拍重解析定位器等行回场
+    const readme = itemByName(page, 'README.md')
+    const readmeName = readme.locator('.item-name')
+    await readmeName.hover({ timeout: 5000 }).catch(() => {})
+    await expect(readmeName).toHaveAttribute('title', 'README.md', { timeout: 15000 })
+
+    // 目录节点同款（文件/目录共用 .item-name span，title 同为工作区相对全路径）
+    const dir = itemByName(page, PROBE_DIR)
+    await expect(dir.locator('.item-name')).toHaveAttribute('title', PROBE_DIR, { timeout: 15000 })
+
+    // 容器级 f2RenameHint title 已删：悬停任何无自带 title 的子元素不再显示
+    // 「选中文件后按 F2 重命名」
+    const treeList = page.locator('.tree-list')
+    expect(await treeList.getAttribute('title')).toBeNull()
+
+    // S3 同型排查：侧栏头部项目名（.tree-project ellipsis）hover 显全名
+    await expect(page.locator('.tree-project')).toHaveAttribute('title', 'simple-coding')
+  })
+
+  test('ShortcutsHelp 文件树组登记 F2 键位（files 作用域，P-20261204-1）', async ({ page }) => {
+    await enterProject(page)
+
+    await page.keyboard.press('?')
+    const help = page.locator('.sc-help')
+    await expect(help).toBeVisible({ timeout: 5000 })
+
+    const filesGroup = help.locator('.sc-help-group:has(.sc-help-group-title:has-text("文件树"))')
+    await expect(filesGroup).toHaveCount(1)
+    await expect(filesGroup.locator('.sc-help-row')).toHaveCount(1)
+    await expect(filesGroup.locator('.sc-help-keys kbd').filter({ hasText: 'F2' })).toHaveCount(1)
+    await expect(filesGroup.locator('.sc-help-scope')).toHaveText('文件树')
   })
 })

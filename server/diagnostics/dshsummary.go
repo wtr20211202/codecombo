@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // dsh-web.log 摘要（P-20261124-1 S2④）：350MB 的 dsh 反代 stdout 日志只做
@@ -180,4 +181,30 @@ func scanDshLines(r io.Reader, fn func(string)) {
 // dshWebLogPath dsh-web.log 落点（DataDir 根，与 collector 的 addExpected 同源）
 func dshWebLogPath(dataDir string) string {
 	return filepath.Join(dataDir, dshWebLogName)
+}
+
+// dshSummaryStep 编排单元⑦（P-20261127-2）：dsh-web.log 采样摘要。载荷落黑板
+// dsh（text/bytes/status/note），消费方是装配段 dsh-summary.txt。
+type dshSummaryStep struct{}
+
+func (dshSummaryStep) id() string       { return "dsh-summary" }
+func (dshSummaryStep) kind() string     { return "analysis" }
+func (dshSummaryStep) phase() stepPhase { return phaseMain }
+
+func (dshSummaryStep) run(env *stepEnv) {
+	// Stat/读窗口可能撞挂死共享盘 → 带 deadline（P-20261124-1 S3⑦；绝不整读）
+	start := time.Now()
+	dsh, timedOut := runDeadline(env.opts.Deadline, func() dshCollected {
+		return collectDshSummary(env.opts.DataDir, env.red)
+	})
+	if timedOut {
+		dsh = dshCollected{
+			status: ProbeTimeout,
+			note:   "dsh-web.log sampling hit the collection deadline (hung mount?)",
+			text:   "# dsh-web.log summary skipped: collection deadline reached while reading sampled windows\n",
+		}
+	}
+	env.board.dsh = dsh
+	env.report.Add(ProbeResult{ID: "analysis:dsh-web.log", Kind: "analysis", Status: string(dsh.status),
+		DurationMS: time.Since(start).Milliseconds(), Bytes: dsh.bytes, Note: dsh.note})
 }
