@@ -120,7 +120,7 @@ type Loaders struct {
 // 聚合侧再按提交时间精确过滤（不依赖 git 的日期解析与时区语义）。
 // 独立成函数供 FromStore 装配与单测共用（真实仓库聚合路径的一致性由单测锁定）
 func gitCommits(repoPath string, dayStart, dayEnd time.Time) ([]model.Commit, error) {
-	return git.GetLog(repoPath, "", commitScanLimit, 0, "",
+	return git.GetLog(repoPath, "", commitScanLimit, 0, nil,
 		dayStart.Format(gitDateFormat), dayEnd.Format(gitDateFormat))
 }
 

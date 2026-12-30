@@ -40,6 +40,10 @@ function makeDeps() {
     fetchAllAheadBehind: () => Promise.resolve(),
     fetchBuildInfo: () => {},
     fetchStatus: () => {},
+    // 布局恢复存在性核实（P-20261213-1）：缺省恒等返回（全量保留），主组/分屏
+    // 剔除用例按需覆写
+    filterExistingFiles: (paths: string[]) => Promise.resolve(paths),
+    persistPrunedEditorLayout: () => Promise.resolve(),
     openFileByPath: () => Promise.resolve(),
     openFilesCount: () => 0,
     setActiveFileIndex: () => {},
@@ -279,5 +283,129 @@ describe('useLayoutBootstrap 已退役恢复段（树展开/终端 tab）', () =
     await expect(useLayoutBootstrap(deps).bootstrap()).resolves.toBe(true)
     // 主组文件恢复照常工作（未退役车道不受影响）
     expect(deps.openFileByPath).toHaveBeenCalledWith('a.ts')
+  })
+})
+
+// 布局恢复存在性核实（P-20261213-1 定向修复）：持久化清单残留已删文件时，
+// 恢复链逐路径盲开会各打 file-policy + file 两个 404（instance-switch-regression
+// 零 API 错误不变式红）。回归锚钉三件事：缺失条目不再进入打开链（打开链是
+// filePolicy+file 404 的唯一来源——不到达 openFileByPath 即网络面零请求，
+// 网络级断言由该 e2e 的 response 监听全量兜底）、剔除后的清单落盘、其余条目
+// 照常打开。约束①在补丁形状上钉死：只发确有剔除的子键 + 活跃位必要平移
+describe('useLayoutBootstrap 布局恢复存在性核实（P-20261213-1）', () => {
+  function pruneDeps(opts: {
+    openFiles: string[]
+    activeIndex?: number
+    splitFiles?: string[]
+    splitActiveFile?: string
+    splitOpen?: boolean
+    alive: string[] // filterExistingFiles 返回的存活子集（宿主已按布尔筛过）
+  }) {
+    const persisted: Array<Record<string, unknown>> = []
+    const deps = {
+      ...makeDeps(),
+      getInstanceState: () => Promise.resolve({
+        projectId: 'p1',
+        editor: {
+          openFiles: opts.openFiles,
+          activeIndex: opts.activeIndex ?? -1,
+          ...(opts.splitFiles ? { splitOpen: opts.splitOpen ?? true, splitFiles: opts.splitFiles, splitActiveFile: opts.splitActiveFile ?? '' } : {}),
+        },
+      } as unknown as UIStateData),
+      hasProject: () => true,
+      currentProjectId: () => 'p1',
+      openFileByPath: vi.fn(() => Promise.resolve()),
+      // 打开链桩不真插签：存活计数按「存活清单 ∩ 主组清单」模拟占位入列后的
+      // openFilesCount（bootstrap 的活跃位越界守卫依赖它）
+      openFilesCount: () => opts.alive.filter(p => opts.openFiles.includes(p)).length,
+      setActiveFileIndex: vi.fn(),
+      filterExistingFiles: vi.fn((paths: string[]) => {
+        const aliveSet = new Set(opts.alive)
+        return Promise.resolve(paths.filter(p => aliveSet.has(p)))
+      }),
+      persistPrunedEditorLayout: vi.fn((patch: Record<string, unknown>) => {
+        persisted.push(patch)
+        return Promise.resolve()
+      }),
+      restoreSplitFiles: vi.fn(() => Promise.resolve()),
+    }
+    return { deps, persisted }
+  }
+
+  it('回归锚：清单含缺失路径 → 零打开请求、该条目剔除落盘、其余条目照常打开', async () => {
+    const { deps, persisted } = pruneDeps({
+      openFiles: ['alive-a.ts', 'dead-b.ts', 'alive-c.ts'],
+      activeIndex: 1, // 活跃位恰指向缺失条目
+      alive: ['alive-a.ts', 'alive-c.ts'],
+    })
+    await useLayoutBootstrap(deps).bootstrap()
+    // 缺失条目不进入打开链（file-policy/file 404 的来源即此链）
+    expect(deps.openFileByPath).toHaveBeenCalledTimes(2)
+    expect(deps.openFileByPath).toHaveBeenCalledWith('alive-a.ts')
+    expect(deps.openFileByPath).toHaveBeenCalledWith('alive-c.ts')
+    expect(deps.openFileByPath).not.toHaveBeenCalledWith('dead-b.ts')
+    // 剔除后的清单落盘：只含剔除差异 + 活跃位必要平移（原活跃 dead-b → 同位
+    // 钳到存活清单末位 alive-c）
+    expect(deps.persistPrunedEditorLayout).toHaveBeenCalledTimes(1)
+    expect(persisted[0]).toEqual({ openFiles: ['alive-a.ts', 'alive-c.ts'], activeIndex: 1 })
+    expect(deps.setActiveFileIndex).toHaveBeenCalledWith(1)
+  })
+
+  it('活跃位之前有剔除 → 索引按剔除数平移（活跃签自身存活）', async () => {
+    const { deps, persisted } = pruneDeps({
+      openFiles: ['dead-0.ts', 'alive-a.ts', 'alive-b.ts'],
+      activeIndex: 2, // alive-b
+      alive: ['alive-a.ts', 'alive-b.ts'],
+    })
+    await useLayoutBootstrap(deps).bootstrap()
+    expect(persisted[0]).toEqual({ openFiles: ['alive-a.ts', 'alive-b.ts'], activeIndex: 1 })
+    expect(deps.setActiveFileIndex).toHaveBeenCalledWith(1)
+    expect(deps.openFileByPath).not.toHaveBeenCalledWith('dead-0.ts')
+  })
+
+  it('全部条目缺失 → 清空后的清单照实落盘（activeIndex 收敛 -1）、零打开', async () => {
+    const { deps, persisted } = pruneDeps({
+      openFiles: ['dead.ts'],
+      activeIndex: 0,
+      alive: [],
+    })
+    await useLayoutBootstrap(deps).bootstrap()
+    expect(deps.openFileByPath).not.toHaveBeenCalled()
+    expect(persisted[0]).toEqual({ openFiles: [], activeIndex: -1 })
+    expect(deps.setActiveFileIndex).not.toHaveBeenCalled()
+  })
+
+  it('核实全存活 / 核实不可用（宿主恒等返回）→ 零落盘、全量照常打开', async () => {
+    const all = pruneDeps({ openFiles: ['a.ts', 'b.ts'], activeIndex: 0, alive: ['a.ts', 'b.ts'] })
+    await useLayoutBootstrap(all.deps).bootstrap()
+    expect(all.deps.persistPrunedEditorLayout).not.toHaveBeenCalled()
+    expect(all.deps.openFileByPath).toHaveBeenCalledTimes(2)
+    // 核实端点失败时宿主契约是原样返回全量（保守保留）——行为与全存活一致
+    const kept = pruneDeps({ openFiles: ['a.ts', 'gone.ts'], activeIndex: 0, alive: ['a.ts', 'gone.ts'] })
+    await useLayoutBootstrap(kept.deps).bootstrap()
+    expect(kept.deps.persistPrunedEditorLayout).not.toHaveBeenCalled()
+    expect(kept.deps.openFileByPath).toHaveBeenCalledWith('gone.ts')
+  })
+
+  it('空清单零核实请求（filterExistingFiles 不被调用）', async () => {
+    const { deps } = pruneDeps({ openFiles: [], alive: [] })
+    await useLayoutBootstrap(deps).bootstrap()
+    expect(deps.filterExistingFiles).not.toHaveBeenCalled()
+    expect(deps.persistPrunedEditorLayout).not.toHaveBeenCalled()
+  })
+
+  it('分屏组清单剔除：死项出落盘补丁、活跃分屏签失效收敛空串、存活项照常恢复', async () => {
+    const { deps, persisted } = pruneDeps({
+      openFiles: ['main.ts'],
+      activeIndex: 0,
+      splitFiles: ['dead-s.ts', 'alive-s.ts'],
+      splitActiveFile: 'dead-s.ts',
+      alive: ['main.ts', 'alive-s.ts'],
+    })
+    await useLayoutBootstrap(deps).bootstrap()
+    // 主组无剔除 → 补丁不带 openFiles/activeIndex（只动剔除面）
+    expect(persisted[0]).toEqual({ splitFiles: ['alive-s.ts'], splitActiveFile: '' })
+    // 分屏恢复只开存活项（restoreSplitFromPaths 内的打开失败降级留给核实后的窗口期）
+    expect(deps.restoreSplitFiles).toHaveBeenCalledWith(['alive-s.ts'], 'dead-s.ts')
   })
 })

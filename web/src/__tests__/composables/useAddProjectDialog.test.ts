@@ -24,10 +24,32 @@ vi.mock('@/api/client', () => ({
 }))
 
 import { useAddProjectDialog } from '@/composables/useAddProjectDialog'
+import { useProjectStore } from '@/stores/project'
 
 describe('useAddProjectDialog', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('空路径就地提示，连续提交只请求一次，旧响应不关闭新弹窗', async () => {
+    const add = vi.spyOn(useProjectStore(), 'addProject').mockResolvedValue({
+      id: 'p', name: 'p', path: '/home/p', valid: true, remoteURL: '', currentBranch: '',
+    })
+    const dialog = useAddProjectDialog(() => {})
+    dialog.openAddModal()
+    await dialog.handleAddPositiveClick()
+    expect(dialog.pathMissing.value).toBe(true)
+    dialog.newProjectPath.value = '/home/p'
+    await nextTick()
+    expect(dialog.pathMissing.value).toBe(false)
+    const first = dialog.handleAddPositiveClick()
+    const second = dialog.handleAddPositiveClick()
+    expect(dialog.addingLocal.value).toBe(true)
+    dialog.openAddModal()
+    await Promise.all([first, second])
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(dialog.show.value).toBe(true)
+    expect(dialog.addingLocal.value).toBe(false)
   })
 
   describe('名称推断', () => {

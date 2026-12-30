@@ -21,11 +21,14 @@ type Module struct {
 	// dw 磁盘水位巡检器（P-20261002-12）：武装状态挂在模块实例上，
 	// Stop 重置（生命周期与内核一致）
 	dw *diskWatchdog
+	// mw 内存水位巡检器（P-20261212-1）：同 dw 生命周期
+	mw *memWatchdog
 }
 
 // NewModule 创建系统领域模块（构建信息由组合根声明式传入）
 func NewModule(version, commit, buildTime string) *Module {
-	return &Module{version: version, commit: commit, buildTime: buildTime, dw: newDiskWatchdog(nil, nil)}
+	return &Module{version: version, commit: commit, buildTime: buildTime,
+		dw: newDiskWatchdog(nil, nil), mw: newMemWatchdog(nil, nil)}
 }
 
 func (m *Module) Name() string        { return "system" }
@@ -63,6 +66,17 @@ func (m *Module) Start(_ context.Context, k kernel.Kernel) error {
 		return errors.New("system: disk-watch ticker already registered")
 	}
 	m.dw.patrol()
+	// 内存水位巡检（P-20261212-1）：读数走 resources 节流缓存；启动先巡一轮
+	// ——确认计数下启动首巡不立即报（连续 2 点越线才入账），CC_MEM_WATCH=off
+	// 可关（e2e 实例默认带，防套件中途入账打红通知中心全局断言）
+	if memWatchEnabled() {
+		if !k.Scheduler().AddTicker("mem-watch", memWatchInterval, func(context.Context) {
+			m.mw.patrol()
+		}) {
+			return errors.New("system: mem-watch ticker already registered")
+		}
+		m.mw.patrol()
+	}
 	k.Scheduler().AddTicker("auditlog-cleanup", 24*time.Hour, func(context.Context) {
 		// 保留巡更（P-20261003-277 起实体为 RunAuditRetentionPass）：过期前
 		// 审计先转 CSV 归档（artifacts/audit-archive/，合规离线留档）→ 时间窗
@@ -94,5 +108,6 @@ func (m *Module) Start(_ context.Context, k kernel.Kernel) error {
 
 func (m *Module) Stop(_ context.Context, _ kernel.Kernel) error {
 	m.dw.reset()
+	m.mw.reset()
 	return nil
 }

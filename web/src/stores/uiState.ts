@@ -99,6 +99,10 @@ export interface UIStateData {
   remoteConsole?: {
     tabs: { hostId: string; sessionId: string; title: string; tmuxName?: string }[]
     groups?: { id: string; name: string; hostIds: string[] }[]
+    /** 根级主机展示序（hostId 有序表，P-20261216-1；语义照 agentTerminal.projectOrder：
+     *  未收录的主机按 store 自然序排尾，主机删除/移组由读端 filter/normalize 兜底，
+     *  旧数据零迁移——缺键行为=现状自然序） */
+    rootOrder?: string[]
     open?: boolean
     sidebarCollapsed?: boolean
   }
@@ -293,7 +297,7 @@ export const NESTED_UISTATE_SUBFIELDS = {
   layout: { sidePanelWidth: true, bottomPanelHeight: true, showSidePanel: true, showBottomPanel: true, sideView: true, bottomTab: true, commitLocation: true, bottomPanelMaximized: true, bottomPanelEditorMaximized: true },
   terminal: { activeTabId: true },
   gitPanel: { collapsedSections: true, selectedBranch: true },
-  remoteConsole: { tabs: true, groups: true, open: true, sidebarCollapsed: true },
+  remoteConsole: { tabs: true, groups: true, rootOrder: true, open: true, sidebarCollapsed: true },
   agentTerminal: { groups: true, sidebarCollapsed: true, collapsedProjects: true, collapsedGroups: true, projectOrder: true, projectSessionOrder: true, lastViewedSessionId: true },
   dshConsole: { open: true, homeOpen: true },
   shareManager: { open: true },
@@ -463,18 +467,35 @@ export const useUIStateStore = defineStore('uiState', () => {
   // 重发覆盖，此处只兜 collect 不到的命名空间（bookmarks/snapshots 等）
   const unsentKeys: Record<string, Set<string>> = {}
 
-  // 最近一次已知的服务端全量状态（内存快照）：脏键 diff 基底。loadState
-  //（boot 与各读取器）与每次成功写入（按已发送补丁推进）共同保鲜；即时写
-  // 采用乐观推进——写失败留下 unsentKeys 由关页 forceSave 兜底重试
+  // 最近一次已知的服务端全量状态（内存快照）：脏键 diff 基线。读写分家
+  //（P-20261225-1）后只在三处变化：①启动读取（loadState/loadInstanceState 经
+  // useLayoutShell boot 接线；基线缺席时的读取器首读同属启动读取——非壳宿主
+  // 首页等无 boot 接线，首个读取即建基线，见 getInstanceState 注）；②
+  // alignBaseline（boot 恢复落定后对齐到本页初始现实）；③写入推进
+  //（mergeKnownAll 按已发送补丁推进 + patchNamespaces 乐观推进）。基线在位后
+  // 任何读取一律不触碰本表——否则启动对齐之后的迟到读取（restoreShareManagerOnce
+  // 链等）会把基线改写成服务端状态，本页未改动键被当成本页变更随下次保存写回
+  //（多标签页互踩，uistate-multitab e2e 两形态实证）；即时写采用乐观推进——
+  // 写失败留下 unsentKeys 由关页 forceSave 兜底重试
   let lastKnownAll: Record<string, UIStateData> | null = null
 
-  // 加载全部 UI 状态
+  // 只取服务端状态、不触碰基线的只读路径（读写分家的读面唯一网络入口）。
+  // 失败向上抛——静默吞掉会让基线误建空表/读取拿伪空，兜底口径由调用方定
+  // （建基线侧失败不触碰基线，读取侧失败回落 null）
+  async function fetchStateAll(): Promise<Record<string, UIStateData>> {
+    // 后台恢复 UI 状态：失败仅写 Console，不打扰用户
+    const res = await uiStateApi.get({ silent: true })
+    return res.data || {}
+  }
+
+  // 加载全部 UI 状态并建立基线（启动读取语义，P-20261002-8 脏键 diff 的基线
+  // 载体）：仅 boot 首读（useLayoutShell 接线 loadInstanceState）与单测直呼；
+  // get*State 读取器走 fetchStateAll 只读路径，绝不改写基线。GET 失败保留
+  // 原语义：基线不触碰（既有乐观推进不被失败冲掉），空表供调用方起步
   async function loadState(): Promise<Record<string, UIStateData>> {
     loading.value = true
     try {
-      // 后台恢复 UI 状态：失败仅写 Console，不打扰用户
-      const res = await uiStateApi.get({ silent: true })
-      const all = res.data || {}
+      const all = await fetchStateAll()
       lastKnownAll = all
       return all
     } catch {
@@ -484,12 +505,34 @@ export const useUIStateStore = defineStore('uiState', () => {
     }
   }
 
-  // 获取当前实例的 UI 状态
-  async function getInstanceState(): Promise<UIStateData | null> {
+  // 启动读取（建基线）并取当前实例记录：boot 首读专用入口——useLayoutShell
+  // 的 bootstrap 接线走本函数保证启动基线仍被建立（读取器分家后 getInstanceState
+  // 已只读化，建基线不能再搭读取器便车）
+  async function loadInstanceState(): Promise<UIStateData | null> {
     const instanceStore = useInstanceStore()
     const id = instanceStore.currentInstanceId
     const all = await loadState()
     return (all[id] as UIStateData) || null
+  }
+
+  // 获取当前实例的 UI 状态（只读：绝不改写既有基线——需要服务端最新值的写端
+  // 在写入前现读，resetLayoutState/saveFileTreePinnedDirs 同款；失败回落 null
+  // 同原语义，读取器们按缺记录出默认值）。基线缺席（null）时的首读建立基线：
+  // 首读=页面启动读取——建基线 boot 接线只在项目壳（loadInstanceState），首页等
+  // 非壳宿主的首个读取（场景槽恢复链）即其启动首读，不建基线则随后的恢复回声
+  // 写缺回填源，会把命名空间对侧槽剥掉（e2e ui-scene-slots ⑤ 实证：home 宿主
+  // 写 homeOpen 抹掉 project 槽 open）。仅 null→建，基线在位后任何读取不再触碰
+  //（形态①②不回归：启动对齐后的迟到读取改写不了基线）
+  async function getInstanceState(): Promise<UIStateData | null> {
+    const instanceStore = useInstanceStore()
+    const id = instanceStore.currentInstanceId
+    try {
+      const all = await fetchStateAll()
+      if (!lastKnownAll) lastKnownAll = all
+      return (all[id] as UIStateData) || null
+    } catch {
+      return null
+    }
   }
 
   /** 服务端合并的客户端镜像推进：补丁落定后按同样语义推进内存基底，后续
@@ -628,10 +671,11 @@ export const useUIStateStore = defineStore('uiState', () => {
 
   // ============== remoteConsole 命名空间（远程控制台视图专用） ==============
 
-  /** 读取当前实例的远程控制台持久化状态（tabs + 分组 + 视图可见性 + 侧栏折叠） */
+  /** 读取当前实例的远程控制台持久化状态（tabs + 分组 + 根级序 + 视图可见性 + 侧栏折叠） */
   async function getRemoteConsoleState(): Promise<{
     tabs: { hostId: string; sessionId: string; title: string; tmuxName?: string }[]
     groups: { id: string; name: string; hostIds: string[] }[]
+    rootOrder: string[]
     open: boolean
     sidebarCollapsed: boolean
   }> {
@@ -639,6 +683,8 @@ export const useUIStateStore = defineStore('uiState', () => {
     return {
       tabs: state?.remoteConsole?.tabs || [],
       groups: state?.remoteConsole?.groups || [],
+      rootOrder: Array.isArray(state?.remoteConsole?.rootOrder)
+        ? state!.remoteConsole!.rootOrder! : [],
       open: !!state?.remoteConsole?.open,
       sidebarCollapsed: !!state?.remoteConsole?.sidebarCollapsed,
     }
@@ -657,12 +703,13 @@ export const useUIStateStore = defineStore('uiState', () => {
     groups: { id: string; name: string; hostIds: string[] }[],
     open: boolean,
     sidebarCollapsed: boolean,
+    rootOrder: string[] = [],
     persistOpen = true,
   ) {
     const instanceStore = useInstanceStore()
     await patchNamespaces(instanceStore.currentInstanceId, persistOpen
-      ? { remoteConsole: { tabs, groups, open, sidebarCollapsed } }
-      : { remoteConsole: { tabs, groups, sidebarCollapsed } })
+      ? { remoteConsole: { tabs, groups, rootOrder, open, sidebarCollapsed } }
+      : { remoteConsole: { tabs, groups, rootOrder, sidebarCollapsed } })
   }
 
   // ============== agentTerminal 命名空间（智能体多会话终端：会话分组 + 侧栏折叠） ==============
@@ -958,15 +1005,19 @@ export const useUIStateStore = defineStore('uiState', () => {
   /** 一键重置布局：当前实例记录的 layout/fileTree 键级补丁写回出厂默认并即时
    *  落盘（PATCH 键级补丁——编辑器标签/智能体会话等其他命名空间与其它实例
    *  由服务端合并原样保留）。立即写不等防抖——防重置后马上刷新时乱布局从
-   *  服务端陈旧快照复活；基底钉选来自内存快照（loadState 与每次成功写保鲜）。
-   *  fileTree.pinnedDirs 不随重置清除（P-20261002-97 对齐 P-74 语义）：重置的
-   *  范围是「布局自救」（面板/宽高/树展开——展开态是会话性的，收起了随时可再
-   *  点开），钉选是用户策展的收藏数据（内容非布局，同编辑器标签被 P-74 显式
-   *  保留的边界哲学），误清等于替用户删收藏 */
+   *  服务端陈旧快照复活。fileTree.pinnedDirs 不随重置清除（P-20261002-97 对齐
+   *  P-74 语义）：重置的范围是「布局自救」（面板/宽高/树展开——展开态是会话性
+   *  的，收起了随时可再点开），钉选是用户策展的收藏数据（内容非布局，同编辑器
+   *  标签被 P-74 显式保留的边界哲学），误清等于替用户删收藏。钉选来源=写入前
+   *  现读服务端记录（P-20261225-1 读写分家后读取不再顺带刷新基线，不能靠基线
+   *  兜底拿他页新钉选；读失败回落内存基线兜底）——FileTreeView.persistPins
+   *  先读后并写同款 */
   async function resetLayoutState(defaults: { layout: UIStateData['layout']; fileTree: UIStateData['fileTree'] }) {
     const instanceStore = useInstanceStore()
     const id = instanceStore.currentInstanceId
-    const prevPins = (lastKnownAll?.[id] as UIStateData | undefined)?.fileTree?.pinnedDirs
+    const fresh = await getInstanceState()
+    const prevPins = fresh?.fileTree?.pinnedDirs
+      ?? (lastKnownAll?.[id] as UIStateData | undefined)?.fileTree?.pinnedDirs
     const fileTree: UIStateData['fileTree'] = {
       expandedDirs: defaults.fileTree?.expandedDirs || [],
       selectedFile: defaults.fileTree?.selectedFile || '',
@@ -991,13 +1042,16 @@ export const useUIStateStore = defineStore('uiState', () => {
   }
 
   /** 保存文件树钉选（低频用户动作即时写，键级补丁只动 fileTree 字段）；
-   *  expandedDirs/selectedFile 从内存基底补齐（同命名空间整键替换，不能只发
-   *  pins）；patchNamespaces 乐观推进基底（防 beforeunload 用陈旧基底把刚写
-   *  的钉选抹回旧值） */
+   *  同命名空间整键替换不能只发 pins——expandedDirs/selectedFile 取写入前现读
+   *  的服务端记录（P-20261225-1 读写分家后读取不再顺带刷新基线，FileTreeView.
+   *  persistPins 先读后并写同款），读失败回落内存基线兜底；patchNamespaces
+   *  乐观推进基底（防 beforeunload 用陈旧基底把刚写的钉选抹回旧值） */
   async function saveFileTreePinnedDirs(pinnedDirs: Record<string, string[]>) {
     const instanceStore = useInstanceStore()
     const id = instanceStore.currentInstanceId
-    const prevFileTree = (lastKnownAll?.[id] as UIStateData | undefined)?.fileTree
+    const fresh = await getInstanceState()
+    const prevFileTree = fresh?.fileTree
+      ?? (lastKnownAll?.[id] as UIStateData | undefined)?.fileTree
     await patchNamespaces(id, {
       fileTree: {
         expandedDirs: prevFileTree?.expandedDirs || [],
@@ -1140,6 +1194,17 @@ export const useUIStateStore = defineStore('uiState', () => {
     await patchNamespaces(instanceStore.currentInstanceId, { editorPrefs: { mdMode } })
   }
 
+  // ============== editor 命名空间（布局恢复剔除落盘 P-20261213-1） ==============
+
+  /** 布局恢复剔除后的清单落盘（低频即时写）：恢复链核实打开清单后只对确有
+   *  剔除的子键补发 editor 键级补丁（未携带子字段经注册表回填基底，其余布局
+   *  零触碰）；patchNamespaces 乐观推进基底，防关页用陈旧基底把刚清理的
+   *  死条目抹回旧值（回潮即下轮恢复重打 404） */
+  async function saveEditorPrunedLayout(patch: { openFiles?: string[]; activeIndex?: number; splitFiles?: string[]; splitActiveFile?: string }) {
+    const instanceStore = useInstanceStore()
+    await patchNamespaces(instanceStore.currentInstanceId, { editor: patch })
+  }
+
   // ============== agentTaskTemplates 命名空间（智能体任务模板 P-20261002-16） ==============
 
   /** 读取用户定制的任务模板表；null = 未定制（消费端回落出厂预置，不落盘）。
@@ -1185,6 +1250,7 @@ export const useUIStateStore = defineStore('uiState', () => {
   return {
     loading,
     loadState,
+    loadInstanceState,
     getInstanceState,
     saveCurrentState,
     forceSaveCurrentState,
@@ -1200,6 +1266,7 @@ export const useUIStateStore = defineStore('uiState', () => {
     getShareManagerOpen,
     getDashboardLanding,
     saveDashboardLanding,
+    saveEditorPrunedLayout,
     saveDshConsoleOpen,
     saveNotesViewOpen,
     saveNotesViewActiveId,

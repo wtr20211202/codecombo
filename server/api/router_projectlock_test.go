@@ -38,6 +38,10 @@ var lockAllowlist = map[string]bool{
 	"POST:/api/projects/:id/patch/check":     true, // 校验 patch 可应用性，不写仓库
 	"POST:/api/projects/:id/reveal":          true, // 打开宿主文件管理器定位（P-20261003-323），只读面
 	"POST:/api/projects/:id/replace/preview": true, // 批量替换命中预览（P-20261004-114），纯读不写盘——执行面 /replace 照常入硬锁
+	// 批量存在性核实（P-20261213-1）：逐路径 stat 布尔，零写盘零触网——布局
+	// 恢复链对硬锁归档项目同样要能剔除已删条目防盲开 404（入硬锁反而让核实
+	// 403 退化为全量保留，死条目 404 缺陷在归档项目复现）
+	"POST:/api/projects/:id/files/exists": true,
 }
 
 // extraParamRe 项目 id 之后的其余路径参数（:commit/:name/:index/:idx）——

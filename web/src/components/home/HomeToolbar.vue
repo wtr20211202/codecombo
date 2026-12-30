@@ -1,118 +1,151 @@
 <script setup lang="ts">
-import { NButton, NIcon, NInput, NSelect } from 'naive-ui'
+import { computed, ref } from 'vue'
+import { NButton, NIcon, NInput, NSelect, type InputInst } from 'naive-ui'
 import { CloudDownloadOutline, SearchOutline } from '@vicons/ionicons5'
 import { useI18n } from '../../composables/useI18n'
+import type { HomeSortMode } from '../../composables/useHomeProjects'
 
-/**
- * 首页工具栏：搜索 + 排序 + 一键全部拉取 + 计数（自 HomeView 抽出的纯 UI）。
- */
 const searchQuery = defineModel<string>('search', { required: true })
-const sortMode = defineModel<string>('sort', { required: true })
-
-defineProps<{
+const sortMode = defineModel<HomeSortMode>('sort', { required: true })
+const props = defineProps<{
   shown: number
   total: number
-  sortOptions: Array<{ label: string; value: string }>
-  // fetchingAll 全部拉取进行态：按钮转圈防重入（整批在服务端并发执行）
-  fetchingAll?: boolean
+  canOpen: boolean
+  fetchingAll: boolean
 }>()
-
-defineEmits<{ (e: 'fetchAll'): void }>()
-
+const emit = defineEmits<{ fetchAll: []; openMatch: [] }>()
 const { t } = useI18n()
+const input = ref<InputInst | null>(null)
+const sortOptions = computed(() => [
+  { label: t('home.sortRecent'), value: 'recent' },
+  { label: t('home.sortName'), value: 'name' },
+  { label: t('home.sortBranch'), value: 'branch' },
+])
+
+function clearSearch() {
+  searchQuery.value = ''
+  input.value?.focus()
+}
+
+function onSearchKey(event: KeyboardEvent) {
+  if (event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (event.key === 'Escape' && searchQuery.value) {
+    event.stopPropagation()
+    clearSearch()
+  } else if (event.key === 'Enter' && props.canOpen) {
+    event.preventDefault()
+    emit('openMatch')
+  }
+}
+
+defineExpose({ clearSearch })
 </script>
 
 <template>
   <div class="home-toolbar">
+    <h1 class="toolbar-title">
+      {{ t('home.projects') }}
+      <span
+        class="toolbar-count"
+        role="status"
+      >{{ searchQuery.trim() ? shown + ' / ' + total : total }}</span>
+    </h1>
     <div class="toolbar-search">
-      <n-icon
-        size="14"
-        class="toolbar-search-icon"
-      >
-        <SearchOutline />
-      </n-icon>
       <n-input
+        ref="input"
         v-model:value="searchQuery"
+        :input-props="{ 'aria-label': t('home.searchHint'), enterkeyhint: 'search' }"
         :placeholder="t('home.searchPlaceholder')"
-        size="small"
-        :bordered="false"
+        :title="t('home.searchHint')"
         class="toolbar-search-input"
-      />
+        clearable
+        @keydown="onSearchKey"
+        @clear="clearSearch"
+      >
+        <template #prefix>
+          <n-icon
+            size="16"
+            data-icon-action="common.search"
+          >
+            <SearchOutline />
+          </n-icon>
+        </template>
+        <template #suffix>
+          <kbd v-if="canOpen">{{ t('home.openMatch') }}</kbd>
+        </template>
+      </n-input>
     </div>
     <n-select
       v-model:value="sortMode"
       :options="sortOptions"
-      size="small"
+      :aria-label="t('home.sortBy')"
       class="toolbar-sort"
     />
     <n-button
-      size="small"
       class="toolbar-fetch-all"
       :loading="fetchingAll"
       :title="t('git.fetchAll.hint')"
-      @click="$emit('fetchAll')"
+      @click="emit('fetchAll')"
     >
       <template #icon>
-        <n-icon><CloudDownloadOutline /></n-icon>
+        <n-icon data-icon-action="git.fetch">
+          <CloudDownloadOutline />
+        </n-icon>
       </template>
       {{ t('git.fetchAll.button') }}
     </n-button>
-    <div class="toolbar-count">
-      {{ shown }} / {{ total }}
-    </div>
   </div>
 </template>
 
 <style scoped>
 .home-toolbar {
+  display: grid;
+  grid-template-columns: 1fr minmax(200px, 360px) 168px auto;
+  gap: var(--space-3);
+  align-items: center;
+  margin-bottom: 24px;
+}
+.toolbar-title {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
-  padding: 10px 12px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: 10px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font: var(--fw-semibold) 24px/1.4 var(--font-ui);
+  color: var(--text-primary);
 }
-
-.toolbar-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1;
-  max-width: 360px;
-  background: var(--bg-surface);
-  border-radius: 6px;
-  padding: 0 10px;
-}
-
-.toolbar-search-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.toolbar-search-input {
-  flex: 1;
-}
-
-.toolbar-search-input :deep(.n-input__input-el) {
-  font-size: 13px !important;
-}
-
-.toolbar-sort {
-  width: 140px;
-  flex-shrink: 0;
-}
-
-.toolbar-fetch-all {
-  flex-shrink: 0;
-}
-
 .toolbar-count {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  margin-left: auto;
-  padding-right: 4px;
+  padding: 2px var(--space-2);
+  font: var(--fw-medium) 12px/1.5 var(--font-mono);
+  color: var(--text-body);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.toolbar-search, .toolbar-sort { min-width: 0; }
+.toolbar-search :deep(.n-icon) { color: var(--text-muted); }
+.toolbar-search kbd {
+  padding: 1px var(--space-1);
+  font: 11px/1.5 var(--font-ui);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .home-toolbar {
+    grid-template-columns: 1fr minmax(0, 168px) auto;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+  }
+  .toolbar-search { grid-column: 1 / -1; grid-row: 2; }
+  .toolbar-title { font-size: 20px; }
+}
+@media (max-width: 520px) {
+  .home-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .toolbar-title { grid-column: 1 / -1; }
+}
+@media (pointer: coarse) {
+  .toolbar-search-input :deep(input) { font-size: 16px; }
 }
 </style>

@@ -57,9 +57,12 @@ var probeDerivedFiles = []string{
 	"errors.txt", "dsh-summary.txt", "platform.txt", "tls-summary.txt",
 	"state/runtime.json", "state/selfcheck.json", "state/update-status.json",
 	"state/data-dir-inventory.txt", "state/storage.json", "state/large-files.json",
-	"state/requests.json", "state/stalls.json", "state/host.json", "state/host-history.json",
+	"state/requests.json", "state/stalls.json", "state/host.json", "state/process-top.json", "state/host-history.json",
 	"state/net.json", "state/tls.json", "state/share-health.json", "state/self-probe.json",
 	"state/collection-report.json",
+	// P-20261223-8：进程归因 Top 榜（deep 档采集，shallow 恒 skipped 占位）/
+	// 访问日志自动摘要（单遍扫描顺手产出）/ WS 回放计时（注入面）/ 存储写延迟探针
+	"state/access-summary.json", "state/ws-attach.json", "state/store-write.json",
 	// P-20261126-3：Go 运行时快照+趋势环 / 路由级热点聚合 / deep 档 pprof 档案。
 	// profiles/* 仅 deep 导出存在（cpu 另需显式 &cpu=1；shallow 一张档案都没有）；
 	// P-20261126-2：浏览器侧报告是条件性条目（导出请求携带 ?clientReport=1 且

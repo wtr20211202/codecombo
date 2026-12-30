@@ -11,12 +11,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"codecombo/server/config"
+	preview "codecombo/server/filepreview"
 	fx "codecombo/server/filepreview/fixtures"
 	"codecombo/server/filestore"
 	"codecombo/server/store"
@@ -154,6 +157,11 @@ func TestFilePreview_MdKindOnlyNoPayload(t *testing.T) {
 }
 
 func TestFilePreview_DocxPayloadWithMediaURLs(t *testing.T) {
+	// 跨语言契约钉头（P-20261213-2）：Go 常量字面量变更须与 TS 镜像
+	//（web/src/utils/filePreviewBase.ts FILE_PREVIEW_MEDIA_BASE_TOKEN）同改
+	if preview.MediaBaseToken != "__filepreview_media_base__" {
+		t.Fatalf("media base token literal drifted; update TS mirror in lockstep: %q", preview.MediaBaseToken)
+	}
 	r, root := setupPreviewTest(t)
 	pkg := buildDocxWithImage(t)
 	if err := os.WriteFile(filepath.Join(root, "report.docx"), pkg, 0o644); err != nil {
@@ -175,9 +183,111 @@ func TestFilePreview_DocxPayloadWithMediaURLs(t *testing.T) {
 	if body.Data.Kind != "docx" || body.Data.HTML == "" {
 		t.Fatalf("docx payload missing: kind=%s html=%.80s", body.Data.Kind, body.Data.HTML)
 	}
-	// MediaURLs 注入（评审建议1）：img src 指向主应用 media 端点（非 /s/{token}）
-	if !strings.Contains(body.Data.HTML, "/api/projects/proj-test/file/media?path=report.docx") {
-		t.Fatalf("img src must target api media endpoint:\n%s", body.Data.HTML)
+	// MediaURLs 注入：img src 以 MediaBaseToken 占位（P-20261213-2——服务端
+	// 不感知代理前缀，前端按实例上下文代入 /api 或 /proxy/<id>/api 基座；
+	// 跨语言契约字面量镜像见 web/src/utils/filePreviewBase.ts）
+	if !strings.Contains(body.Data.HTML, preview.MediaBaseToken+"/projects/proj-test/file/media?path=report.docx") {
+		t.Fatalf("img src must start with media base token:\n%s", body.Data.HTML)
+	}
+	// 载荷不携带任何 /api 绝对前缀（服务端恒代理前缀盲）
+	if strings.Contains(body.Data.HTML, "/api/projects/") {
+		t.Fatalf("payload must not carry absolute api prefix:\n%s", body.Data.HTML)
+	}
+}
+
+func TestFilePreview_DocxPayloadEmbedTokenForm(t *testing.T) {
+	// P-20261213-2：载荷嵌入链接同样以 token 开头；&preview=1 / &ui=1 派生
+	// 形态在 token 形态下原样保留（html 嵌入 → ui=1 壳页链接，其余 → preview=1）
+	r, root := setupPreviewTest(t)
+	rels := fx.RelsShell + fx.EmbedRel("rHtml", "package", "embeddings/attached.html")
+	doc := `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		fx.ObjectXML("", "rHtml", "Package") + `</w:body></w:document>`
+	pkg := fx.BuildDocxFull(t, doc, rels, map[string][]byte{
+		"word/embeddings/attached.html": []byte("<!doctype html><html><body><p>ok</p></body></html>"),
+	})
+	if err := os.WriteFile(filepath.Join(root, "spec2.docx"), pkg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := doGet(t, r, "/api/projects/proj-test/file/preview?path=spec2.docx&lang=en")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Data struct {
+			Kind string `json:"kind"`
+			HTML string `json:"html"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	embedBase := preview.MediaBaseToken + "/projects/proj-test/file/embed?path=spec2.docx&amp;e=word%2Fembeddings%2Fattached.html"
+	// 壳页入口（target=_blank 新标签预览器）：token + &ui=1 派生
+	if !strings.Contains(body.Data.HTML, `href="`+embedBase+`&amp;ui=1"`) {
+		t.Fatalf("embed preview link must be token+ui form:\n%s", body.Data.HTML)
+	}
+	// 下载链接：token 裸形态
+	if !strings.Contains(body.Data.HTML, `href="`+embedBase+`" data-embed-dl="1"`) {
+		t.Fatalf("embed download link must be token bare form:\n%s", body.Data.HTML)
+	}
+}
+
+func TestFileEmbed_ShellPageRelativeLinks(t *testing.T) {
+	// P-20261213-2：api 侧壳页全部相对引用——form action 原值 embed、iframe
+	// src 以 embed? 开头、全幅/退出互转为只带 query 的相对引用（含与不含
+	// full=1、scripts/forms 克隆保真）
+	r, root := setupPreviewTest(t)
+	rels := fx.RelsShell + fx.EmbedRel("rHtml", "package", "embeddings/attached.html")
+	doc := `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+		fx.ObjectXML("", "rHtml", "Package") + `</w:body></w:document>`
+	pkg := fx.BuildDocxFull(t, doc, rels, map[string][]byte{
+		"word/embeddings/attached.html": []byte("<!doctype html><html><body><p>ok</p></body></html>"),
+	})
+	if err := os.WriteFile(filepath.Join(root, "spec3.docx"), pkg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	q := "path=spec3.docx&e=word%2Fembeddings%2Fattached.html"
+	// 常规态（scripts=1）：入口链接 = ?full=1&…&scripts=1（set full 保 scripts）
+	w := doGet(t, r, "/api/projects/proj-test/file/embed?"+q+"&ui=1&scripts=1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d %.400s", w.Code, w.Body.String())
+	}
+	s := w.Body.String()
+	if !strings.Contains(s, `action="embed"`) {
+		t.Fatalf("form action must be bare relative embed:\n%.600s", s)
+	}
+	if !strings.Contains(s, `src="embed?`) {
+		t.Fatalf("iframe src must start with relative embed endpoint:\n%.600s", s)
+	}
+	entryAt := strings.Index(s, `class="shell-full" href="`)
+	if entryAt < 0 {
+		t.Fatalf("missing full-preview entry link:\n%.600s", s)
+	}
+	entryHref := s[entryAt+len(`class="shell-full" href="`):]
+	entryHref = entryHref[:strings.Index(entryHref, `"`)]
+	if !strings.HasPrefix(entryHref, "?") ||
+		!strings.Contains(entryHref, "full=1") || !strings.Contains(entryHref, "scripts=1") {
+		t.Fatalf("entry href must be query-only, set full=1, keep scripts: got %q", entryHref)
+	}
+	if strings.Contains(s, `href="/api/projects/`) {
+		t.Fatalf("shell must not emit absolute api links:\n%.600s", s)
+	}
+	// 全幅组合态（scripts=1&forms=1&full=1）：退出链接 del full 保 scripts/forms
+	w2 := doGet(t, r, "/api/projects/proj-test/file/embed?"+q+"&ui=1&scripts=1&forms=1&full=1")
+	if w2.Code != http.StatusOK {
+		t.Fatalf("full status = %d %.400s", w2.Code, w2.Body.String())
+	}
+	s2 := w2.Body.String()
+	exitAt := strings.Index(s2, `class="shell-full-exit" href="`)
+	if exitAt < 0 {
+		t.Fatalf("missing exit button:\n%.600s", s2)
+	}
+	exitHref := s2[exitAt+len(`class="shell-full-exit" href="`):]
+	exitHref = exitHref[:strings.Index(exitHref, `"`)]
+	if !strings.HasPrefix(exitHref, "?") ||
+		strings.Contains(exitHref, "full=1") ||
+		!strings.Contains(exitHref, "scripts=1") || !strings.Contains(exitHref, "forms=1") {
+		t.Fatalf("exit href must be query-only, del full, keep scripts/forms: got %q", exitHref)
 	}
 }
 
@@ -321,7 +431,9 @@ func TestFileHtmlView_BaseInjectionAndScriptRedLine(t *testing.T) {
 		[]byte("<html><head><title>t</title></head><body><img src='pic.png'></body></html>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 默认：CSP sandbox（脚本全禁）+ <base> 指向 rel 通配端点（评审必改3b）
+	// 默认：CSP sandbox（脚本全禁）+ 相对 <base href="rel/docs/">（P-20261213-2：
+	// 浏览器按文档 URL 目录 …/file/ 解析，/api 与 /proxy/<id>/api 两形态等价；
+	// 服务端恒不落绝对前缀）
 	w := doGet(t, r, "/api/projects/proj-test/file/htmlview?path=docs%2Fpage.html")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d %s", w.Code, w.Body.String())
@@ -329,8 +441,23 @@ func TestFileHtmlView_BaseInjectionAndScriptRedLine(t *testing.T) {
 	if csp := w.Header().Get("Content-Security-Policy"); csp != "sandbox" {
 		t.Fatalf("default CSP = %q, want bare sandbox", csp)
 	}
-	if !strings.Contains(w.Body.String(), `/api/projects/proj-test/file/rel/docs/`) {
-		t.Fatalf("base href must target rel endpoint:\n%s", w.Body.String())
+	if !strings.Contains(w.Body.String(), `<base href="rel/docs/">`) {
+		t.Fatalf("base href must be relative to document dir:\n%s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), `href="/`) {
+		t.Fatalf("base href must not carry absolute prefix:\n%s", w.Body.String())
+	}
+	// 根目录 html：基座为 rel/（文档目录即 file/，相对引用落同一层级）
+	if err := os.WriteFile(filepath.Join(root, "top.html"),
+		[]byte("<html><head><title>t</title></head><body></body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wr := doGet(t, r, "/api/projects/proj-test/file/htmlview?path=top.html")
+	if wr.Code != http.StatusOK {
+		t.Fatalf("root html status = %d %s", wr.Code, wr.Body.String())
+	}
+	if !strings.Contains(wr.Body.String(), `<base href="rel/">`) {
+		t.Fatalf("root html base href must be rel/:\n%s", wr.Body.String())
 	}
 	// scripts=1 opt-in：只加 allow-scripts，绝不 allow-same-origin（硬红线）
 	w2 := doGet(t, r, "/api/projects/proj-test/file/htmlview?path=docs%2Fpage.html&scripts=1")
@@ -398,6 +525,35 @@ func TestFileRel_ServesSubresource(t *testing.T) {
 	w2 := doGet(t, r, "/api/projects/proj-test/file/rel/%2e%2e/outside.txt")
 	if w2.Code == http.StatusOK {
 		t.Fatalf("encoded traversal must not succeed, got %d", w2.Code)
+	}
+}
+
+// TestFileRel_PercentLiteralNames 保留字符字面量文件名（P-20261218-2）：
+// gin 已一次解码（默认 UseRawPath=false），handler 不再二次解码——旧实现的
+// url.PathUnescape 会把文件名里的 %XX 字面量（a%20b.md）解码成别的名字致
+// 404。a#b.md / 50%off.md / q?x.md 同面回归：请求侧按段转义（#→%23、
+// %→%25、?→%3F），服务端按解码态名字寻址命中原文件。q?x.md 仅非 Windows
+// 平台合法（Windows 文件名禁 ?），runtime.GOOS 守卫
+func TestFileRel_PercentLiteralNames(t *testing.T) {
+	r, root := setupPreviewTest(t)
+	names := []string{"a%20b.md", "50%off.md", "a#b.md"}
+	if runtime.GOOS != "windows" {
+		names = append(names, "q?x.md")
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("content of "+name), 0o644); err != nil {
+			t.Fatalf("write %q: %v", name, err)
+		}
+	}
+	for _, name := range names {
+		w := doGet(t, r, "/api/projects/proj-test/file/rel/"+url.PathEscape(name))
+		if w.Code != http.StatusOK {
+			t.Fatalf("rel %q status = %d %s", name, w.Code, w.Body.String())
+		}
+		// 内容逐字比对：命中必须是原名文件，而非二次解码出的同名异文件
+		if body := w.Body.String(); body != "content of "+name {
+			t.Fatalf("rel %q body = %q, want exact content", name, body)
+		}
 	}
 }
 

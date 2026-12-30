@@ -124,7 +124,7 @@ func (s *fileDocStore) Create(kind, key string, data []byte) error {
 	if _, err := os.Stat(path); err == nil {
 		return store.ErrAlreadyExists
 	}
-	if err := atomicWrite(path, data); err != nil {
+	if err := s.writeDocTimed(kind, path, data); err != nil {
 		return err
 	}
 	s.invalidateMatchDocs(kind)
@@ -144,7 +144,7 @@ func (s *fileDocStore) Update(kind, key string, data []byte) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return store.ErrNotFound
 	}
-	if err := atomicWrite(path, data); err != nil {
+	if err := s.writeDocTimed(kind, path, data); err != nil {
 		return err
 	}
 	s.invalidateMatchDocs(kind)
@@ -184,7 +184,7 @@ func (s *fileDocStore) Patch(kind, key string, patch map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(path, newData); err != nil {
+	if err := s.writeDocTimed(kind, path, newData); err != nil {
 		return err
 	}
 	s.invalidateMatchDocs(kind)
@@ -356,7 +356,7 @@ func (s *fileDocStore) CreateBatch(kind string, items map[string][]byte) error {
 		if _, err := os.Stat(paths[key]); err == nil {
 			return store.ErrAlreadyExists
 		}
-		if err := atomicWrite(paths[key], data); err != nil {
+		if err := s.writeDocTimed(kind, paths[key], data); err != nil {
 			return err
 		}
 	}
@@ -378,7 +378,7 @@ func (s *fileDocStore) UpdateBatch(kind string, items map[string][]byte) error {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			return store.ErrNotFound
 		}
-		if err := atomicWrite(path, data); err != nil {
+		if err := s.writeDocTimed(kind, path, data); err != nil {
 			return err
 		}
 	}
@@ -605,10 +605,53 @@ func (s *fileDocStore) Count(kind string, opts store.ListOpts) (int, error) {
 
 // ── 工具函数 ──
 
-// atomicWrite tmp+rename 原子替换。rename 前对 tmp fsync：无 fsync 时文件
-// 系统可能先持久化目录项（rename）后持久化数据块，崩溃恢复后目标文档存在
-// 但内容截断为空；fsync 保证 rename 可见时数据已落盘
-func atomicWrite(path string, data []byte) error {
+// relaxedDurabilityKinds 放宽持久档 kind 清单（P-20261223-4）：恰为界面布局
+// 现场两 kind——uistate（前端 UI 状态，500ms 防抖逐次保存）与 uisnap（用户现场
+// 快照，2s 防抖 + 60s 心跳）。两者只是布局现场：断电丢最近一次保存符合预期，
+// 崩溃后坏文件由损坏隔离面自愈、读端回默认布局，不值得每次保存都等盘 fsync
+// （用户虚拟机磁盘单次写均值约 32ms、忙时排队数秒）。其余 kind（凭据/令牌/
+// 设置/锁/审计等）保持 rename 前 fsync 不变。新增 kind 入本清单必须改
+// TestRelaxedDurabilityKindsNail 钉子测试——等于有意识地登记，防顺手扩散
+var relaxedDurabilityKinds = map[string]bool{
+	"uistate": true,
+	"uisnap":  true,
+}
+
+// syncFile 可注入桩（测试计数/注入 Sync 失败用），生产即 (*os.File).Sync
+var syncFile = (*os.File).Sync
+
+// storeWriteProbe 存储写延迟探针钩子（P-20261223-8 S5）：每次 atomicWrite 的
+// 耗时按 kind 上报，诊断面（diagnostics.RecordStoreWrite）经组合根注入——
+// filestore 保持不 import diagnostics 的叶子方向；nil = 未装配零开销。
+// failed=写失败（err 非 nil）——写失败是最重要的慢写信号，单独计数
+var storeWriteProbe func(kind string, d time.Duration, failed bool)
+
+// SetStoreWriteProbe 组合根装配点（app 生命周期装配；测试可注入计数桩）
+func SetStoreWriteProbe(fn func(kind string, d time.Duration, failed bool)) {
+	storeWriteProbe = fn
+}
+
+// writeDocTimed 计时原子写——全库写盘计时的唯一收口（六个 atomicWrite 调用点
+// 全走这里，kind 在各调用点就地可得）。计时含 fsync（durable 档）——那正是
+// 「一次写盘多久」的口径；uistate/uisnap 放宽档天然更快（跳过 fsync），
+// kind 维度的聚合让两档口径各归各位
+func (s *fileDocStore) writeDocTimed(kind, path string, data []byte) error {
+	start := time.Now()
+	err := atomicWrite(path, data, !relaxedDurabilityKinds[kind])
+	if storeWriteProbe != nil {
+		storeWriteProbe(kind, time.Since(start), err != nil)
+	}
+	return err
+}
+
+// atomicWrite tmp+rename 原子替换。durable 时 rename 前对 tmp fsync：无 fsync
+// 时文件系统可能先持久化目录项（rename）后持久化数据块，崩溃恢复后目标文档
+// 存在但内容截断为空；fsync 保证 rename 可见时数据已落盘。
+// durable=false 放宽档（relaxedDurabilityKinds）：只跳过 fsync——tmp+rename、
+// kind 级 RWMutex、跨进程 flock 全部保留，读者永远看不到半截文件；放宽的只是
+// 持久性承诺（崩溃丢最近一次保存），错误路径（写/Sync 失败删 tmp 不 rename）
+// 与 durable 档完全一致
+func atomicWrite(path string, data []byte, durable bool) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
@@ -619,10 +662,12 @@ func atomicWrite(path string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
+	if durable {
+		if err := syncFile(f); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
@@ -655,5 +700,5 @@ func (s *fileDocStore) patchFile(kind, key, path string, patch map[string]any) e
 	if err != nil {
 		return err
 	}
-	return atomicWrite(path, newData)
+	return s.writeDocTimed(kind, path, newData)
 }

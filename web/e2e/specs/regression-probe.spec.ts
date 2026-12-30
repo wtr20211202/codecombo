@@ -218,12 +218,19 @@ test('提交面板过滤：作者 / 时间范围 / 目录历史（LogView 迁移
   const itemCount = () => page.locator('.commit-item').count()
   await expect.poll(itemCount, { timeout: 10000 }).toBeGreaterThan(0)
 
-  // 作者过滤：不存在的作者 → 列表清空（验证服务端 --author 生效）
-  await toolbar.getByPlaceholder('按作者过滤').fill('no-such-author-xyz')
-  await toolbar.getByPlaceholder('按作者过滤').press('Enter')
+  // 作者过滤（P-20261208-1 升级 n-select 多选 tag）：不存在的作者 → 列表清空
+  //（验证服务端 --author 生效）。n-select 的 placeholder 是占位 div 非 input
+  // placeholder（getByPlaceholder 会落空），定位走 data-testid、输入走
+  // filterable 内嵌 input 的键盘流（点击选中即聚焦，insertText+Enter 建 tag）
+  const authorSelect = toolbar.locator('[data-testid="commits-author-filter"]')
+  await authorSelect.click()
+  await page.keyboard.insertText('no-such-author-xyz')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Escape')
   await expect.poll(itemCount, { timeout: 5000 }).toBe(0)
-  await toolbar.getByPlaceholder('按作者过滤').clear()
-  await toolbar.getByPlaceholder('按作者过滤').press('Enter')
+  await authorSelect.click()
+  await page.keyboard.press('Backspace') // 删末位 tag = 清空过滤 → 重查
+  await page.keyboard.press('Escape')
   await expect.poll(itemCount, { timeout: 5000 }).toBeGreaterThan(0)
 
   // 目录历史：docs 目录的提交只占子集或等于全集，但接口链路必须可用
@@ -415,6 +422,17 @@ test('diff 对比面板右键菜单：原生只读菜单为中文（用户报告
   await enterProject(page)
 
   await openBottomGitStable(page)
+  // 分支选中归一化（本文件头注「uiState 恢复初始状态不定 → 用例内先归一」惯例）：
+  // gitPanel.selectedBranch 可被先行 spec（分支树点击族，如 commit-search-branch-scope
+  // 的分支选中）留成合法的陈旧分支（实测遗留 main 时提交列表只剩 init commit），
+  // useBranchSelection 对合法值有意沿用（P-20261130-1-S3）——「最近 5 条」走查的
+  // 数据假设即被打破。点左列分支树的当前分支行（.branch-item.current 的 ● 标记行，
+  // 不 hardcode 分支名；commit-search-branch-scope 同款树选手法）锚回当前分支；
+  // 已在当前分支时同值不触发重查，无副作用
+  const currentBranchItem = page.locator('.bottom-panel .branch-item.current').first()
+  await currentBranchItem.click({ force: true })
+  // 分支变化时触发 fetchLog 重查：等列表行就位再走查
+  await expect(page.locator('.commit-item .commit-meta:visible').first()).toBeAttached({ timeout: 10000 })
   // 提交列表多挂载实例（底部 Git tab + 图列画布格），部分实例列宽为 0 不可见——
   // 断言/交互前先等可见行就位（CLAUDE.md 多挂载实例取可见实例约定）
   await expect(page.locator('.commit-item .commit-meta:visible').first()).toBeAttached({ timeout: 10000 })
@@ -425,10 +443,10 @@ test('diff 对比面板右键菜单：原生只读菜单为中文（用户报告
   // 提交列表有两个挂载实例（侧栏 Git 管理视图 + 底部 Git tab），DOM 序在前的
   // 底部实例 meta 列宽可为 0（图列挤压）——本用例开的是侧栏视图，按 #side-panel
   // 作用域取可见实例（CLAUDE.md 多挂载实例取可见/last 同款约定）
-  await page.locator('.commit-item .commit-meta:visible').first().click()
-  await expect(page.locator('.diff-node .diff-name:not(.is-dir)').first()).toBeVisible({ timeout: 8000 })
+  await page.locator('.bottom-panel .commit-item .commit-meta:visible').first().click()
+  await expect(page.locator('.bottom-panel .diff-node .diff-name:not(.is-dir)').first()).toBeVisible({ timeout: 8000 })
   // 双击文件节点（首个 .diff-node 可能是目录，dblclick 对目录是展开语义）
-  await page.locator('.diff-node').filter({ has: page.locator('.diff-name:not(.is-dir)') }).first().dblclick()
+  await page.locator('.bottom-panel .diff-node').filter({ has: page.locator('.diff-name:not(.is-dir)') }).first().dblclick()
   const diffTab = page.getByRole('tab', { name: /\(Diff\)/ })
   await expect(diffTab).toBeVisible({ timeout: 5000 })
   await expect(page.locator('.diff-editor-container').first()).toBeVisible({ timeout: 5000 })
@@ -449,16 +467,23 @@ test('diff 对比面板右键菜单：原生只读菜单为中文（用户报告
   // 语言服务驱动的菜单项按 provider/writable 显隐：遍历最近提交找一个有 worker 语言
   // （ts/js/vue/json）文件的 diff → 只读态下 转到符号 出现、重命名符号/格式化文档 因
   // writable 前置隐藏；同时覆盖 diff 切换后菜单仍正常（updateModel 先换后释的回归哨兵）
-  const fileNodes = page.locator('.diff-node').filter({ has: page.locator('.diff-name:not(.is-dir)') })
+  // 走查作用域收敛（P-20261208-1 修复）：①行集与文件树一律收进 .bottom-panel 单实例
+  // ——page 级 .commit-item 在多挂载实例（侧栏 Git 管理视图）在场时跨实例拼接，DOM
+  // 序 nth 不可靠；②走查前滚动归零——虚拟列表窗口随滚动漂移，nth(0..4) 必须对应
+  // 「最近 5 条」（本用例的数据假设）
+  const bottomItems = page.locator('.bottom-panel .commit-item')
+  const fileNodes = page.locator('.bottom-panel .diff-node').filter({ has: page.locator('.diff-name:not(.is-dir)') })
+  await page.locator('.bottom-panel .commits-list').evaluate((el) => { el.scrollTop = 0 })
   const wiredRe = /\.(ts|tsx|js|mjs|cjs|vue|json)$/i
-  const items = page.locator('.commit-item')
-  const total = Math.min(await items.count(), 5)
+  const total = Math.min(await bottomItems.count(), 5)
   let tsNode: import('@playwright/test').Locator | null = null
   for (let i = 0; i < total && !tsNode; i++) {
-    // force：连续选提交会触发列表/变更树连环重渲染（图加载期尤甚），严格
-    // 稳定性判定在负载下 10s 内等不到静默——点击落点由选中结果（下方文件树
-    // 可见性）兜底校验，无需动作级稳定
-    await items.nth(i).locator('.commit-meta').click({ force: true })
+    // DOM click 而非坐标 click（force）：短面板（底部面板高度受视口钳制）里坐标
+    // 点击会先 scrollIntoView——虚拟列表随之回收换行，点击落点打在换行后的旧坐
+    // 标上（打不中目标行或命中 .commit-msg 的 @click.stop 被吞），实测五连点选
+    // 中集纹丝不动。DOM click 直击当前 DOM 节点零几何依赖，冒泡到行 @click 的
+    // toggleSelect 只读 e.ctrlKey 单选，语义等价
+    await bottomItems.nth(i).locator('.commit-meta').evaluate((el) => (el as HTMLElement).click())
     // 显式等变更文件树渲染（固定 sleep 在全量负载下可能不够导致误判无文件）
     await expect(fileNodes.first()).toBeVisible({ timeout: 5000 }).catch(() => {})
     const nodes = await fileNodes.all()

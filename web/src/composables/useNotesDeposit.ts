@@ -63,7 +63,10 @@ export function useNotesDeposit() {
     usePanelLayout().openNotesView()
   }
 
-  /** 找交接篇：清单（updatedAt 降序，元数据面）里标题完全一致的最近一篇 */
+  /** 找交接篇：清单（updatedAt 降序，元数据面）里标题完全一致的最近一篇。
+   *  与空标题篇序号（P-20261210-1 untitledSeq）零交集——交接篇按约定有标题，
+   *  精确匹配的是原始 title 数据面（展示缀号「无标题笔记 N」只在显示收口
+   *  displayNoteTitle，不回写 title），防把缀号误读成标题协议的一部分 */
   async function findHandover(title: string): Promise<MultiNoteMeta | undefined> {
     const res = await notesGlobalApi.list()
     return (res.data ?? []).find(n => n.title === title)

@@ -160,6 +160,38 @@ function measureTreeTailGap(el: HTMLElement): number {
   return gap >= 16 ? Math.round(bottom - box.top + gap / 2) : -1
 }
 
+// 文件树可见性归一化（共享助手）：侧栏 uiState 持久在服务端且跨用例共享，
+// 前序用例可能把侧栏恢复成隐藏或别的视图（实测 narrow-screen 以收起抽屉收尾
+// 后，palette-esc-layered 首个 .tree-item 在 DOM 里但不可见，重试同红；
+// CLAUDE.md「面板开关是 toggle 语义」条：断言前须循环归一化）。就绪判据
+// 直锚首个 .tree-item 可见——不以 README.md 可见作判据，那会把「项目根有
+// README.md」的夹具假设带进共享助手（getByText 又是子串匹配）。开关判定
+// 用活动栏 [data-testid="rail-files"] 的 active 类（panels/registry.ts：
+// active = showSidePanel 且 sideView 为 files；onClick 走 togglePanel——
+// 已开且是该视图才关，否则切视图并开，「侧栏被隐藏」与「侧栏显示别的视图」
+// 两种异常态都收敛到文件树可见），非 active 才点击：已 active 而树仍不可见
+// 是渲染/加载竞态而非开关问题，重复点击会把开着的面板 toggle 关掉。
+// 至多 3 轮（点击→等渲染→复判），耗尽后兜底断言如实报错。
+// 选择器不带 i18n 文案依赖（与 .rail-btn[title="项目文件"] 同一按钮）。
+export async function ensureFileTreeVisible(page: Page, selector = '.tree-list'): Promise<void> {
+  const firstItem = page.locator(selector).first().locator('.tree-item').first()
+  const ready = () => firstItem.isVisible().catch(() => false)
+  const railFiles = page.locator('[data-testid="rail-files"]').first()
+  for (let round = 0; round < 3 && !(await ready()); round++) {
+    const active = await railFiles.evaluate(el => el.classList.contains('active')).catch(() => false)
+    if (!active) {
+      await railFiles.click({ force: true }).catch(() => { /* 窄屏无活动栏：交给末尾断言如实报错 */ })
+    }
+    await page.waitForTimeout(400)
+  }
+  await expect(
+    firstItem,
+    '侧栏文件树未就绪：侧栏很可能被上一用例持久化的 uiState 恢复成隐藏或别的视图'
+    + '（uiState 服务端跨用例共享，面板开关是 toggle 语义；本助手只点非 active 的 rail-files，'
+    + '已 active 仍不可见请查树渲染）',
+  ).toBeVisible()
+}
+
 // 文件树空白区右键（= 项目根上下文菜单，「生成分享链接」path 为空串）。
 // 禁止用固定坐标（如 position:{x:60,y:120}）：该 y 随树内容/行高/头部按钮
 // 变化会落到某个目录行上，右键变成「分享该目录」（run24：share-ttl 等用例
@@ -169,24 +201,11 @@ function measureTreeTailGap(el: HTMLElement): number {
 // overflow:auto 的滚动容器（FileTreeView 的 .virtual-list-container）滚到底
 // 再量尾部留白——虚拟列表按行高记账的收尾差额会落成末行之下的可视留白，
 // 语义仍是真实用户的「滚动后右键空白区」，滚动后仍无留白才如实报错。
-// 文件树面板开合是服务端 uiState（跨用例共享）：前序用例可能收起侧栏，
-// 用例不能假定它是开的（实测复跑时侧栏为收起态，树 0×0、行全部 hidden）；
-// 按活动栏 active 类归一化到打开态，再等树量到尺寸。
+// 面板开合归一化收敛到共享助手 ensureFileTreeVisible（服务端 uiState 跨用例
+// 共享，前序用例可能收起侧栏），再等树量到尺寸。
 export async function rightClickTreeBackground(page: Page, selector = '.tree-list'): Promise<void> {
   const tree = page.locator(selector)
-  const treeReady = () => tree.evaluate((el) => {
-    const r = el.getBoundingClientRect()
-    return r.width > 0 && r.height > 0
-  }).catch(() => false)
-  if (!(await treeReady())) {
-    const railFiles = page.locator('[data-testid="rail-files"]').first()
-    const active = await railFiles.evaluate(el => el.classList.contains('active')).catch(() => false)
-    if (!active) await railFiles.click({ force: true }).catch(() => { /* 窄屏无活动栏时交给下方轮询报错 */ })
-  }
-  await expect.poll(treeReady, { timeout: 5000 }).toBe(true)
-  // 等首行落地再量底缘：加载窗口内量到空树会按整幅高度取点，落点可能在随后
-  // 渲染出的行上
-  await expect(tree.locator('.tree-item').first()).toBeVisible()
+  await ensureFileTreeVisible(page, selector)
   let y = await tree.evaluate(measureTreeTailGap)
   if (y < 0) {
     await tree.evaluate((el) => {

@@ -116,7 +116,9 @@ func diagManifestEntries(t *testing.T, manifestJSON string) []struct {
 func releaseDiagGate() {
 	diagExportState.mu.Lock()
 	diagExportState.running = false
-	diagExportState.lastRun = time.Time{}
+	diagExportState.startedAt = time.Time{}
+	diagExportState.lastRun = diagLastRun{}
+	diagExportState.hasLast = false
 	diagExportState.mu.Unlock()
 }
 

@@ -7,6 +7,7 @@
 // 响应泛型按 envprofile/sync 域同款收口（axios 拦截器已解包 HTTP body，断言
 // Promise<{data?}> 让消费方统一 res.data 取值）
 import api from '../http'
+import { instanceApiBase } from '../../utils/directDownload'
 
 /** 单篇笔记完整形态（GET 单篇 / POST 新建 / PUT 保存响应的 data） */
 export interface MultiNote {
@@ -20,6 +21,10 @@ export interface MultiNote {
   /** 标签（P-20261112-7 S1，≤8 个/1~32 rune/去重保序）；无标签省字段（服务端
    *  omitempty 形态），读面统一归一为空数组 */
   tags?: string[]
+  /** 空标题篇区分序号（P-20261210-1，服务端持久分配）：展示「无标题笔记 N」；
+   *  0/缺省=未分配（存量旧数据或已命名——命名即释放）。旧服务端不回该字段，
+   *  展示回落纯「无标题笔记」（升级兼容：字段加法，旧客户端忽略） */
+  untitledSeq?: number
 }
 
 /** 默认篇 id（well-known，与服务端 store.DefaultNoteID 同源）：空库时面板合成的
@@ -36,6 +41,9 @@ export interface MultiNoteMeta {
   deletedBy?: string
   /** 标签（P-20261112-7 S1 清单携 tags——标签行补全候选与侧栏行数据源）；无标签省字段 */
   tags?: string[]
+  /** 空标题篇区分序号（P-20261210-1 清单白名单贯通——tab/侧栏「无标题笔记 N」
+   *  数据源）；0/缺省=未分配，展示回落纯「无标题笔记」 */
+  untitledSeq?: number
 }
 
 /** 笔记库作用域键（与服务端 store.GlobalNotesScope 同值）：notes.updated 广播的
@@ -144,8 +152,10 @@ export const notesGlobalApi = {
 
 /**
  * 单篇保存端点的原始路径（beforeunload keepalive fetch 用——卸载期绕开 axios
- * 拦截链直发，故需自拼 /api 前缀；与 notesGlobalApi.save 同址）
+ * 拦截链直发，故需自拼前缀；与 notesGlobalApi.save 同址）。前缀经 instanceApiBase
+ * （P-20261213-1）：远程上下文下关页尾笔必须落当前实例——裸写 /api 会打到本机
+ * 且 noteId 在本机不存在（静默丢失；丢失上界=防抖窗的「尽力而为」边界不变）
  */
 export function notesSaveUrl(noteId: string): string {
-  return `/api/notes/${noteId}`
+  return `${instanceApiBase()}/notes/${noteId}`
 }

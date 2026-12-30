@@ -1,6 +1,6 @@
 {
   "comment": "API 路由契约面快照（P-20261004-77）：RegisterRoutes 组合根真实注册的路由全集（gin Routes），过滤到 axios 可达五方法 GET/POST/PUT/DELETE/PATCH。消费方：web/scripts/check-api-routes.mjs（npm run check:api-routes）做前端 domains 调用面对账。勿手改——路由变更后以 CC_UPDATE_API_ROUTES=1 go test ./server/archguard/ -run TestAPIRouteDump 重写。",
-  "routeCount": 558,
+  "routeCount": 560,
   "routes": [
     {"method": "GET", "path": "/api/agent-chains"},
     {"method": "POST", "path": "/api/agent-chains"},
@@ -204,6 +204,7 @@
     {"method": "GET", "path": "/api/projects/:id/files-archive"},
     {"method": "POST", "path": "/api/projects/:id/files/batch"},
     {"method": "POST", "path": "/api/projects/:id/files/duplicate"},
+    {"method": "POST", "path": "/api/projects/:id/files/exists"},
     {"method": "PUT", "path": "/api/projects/:id/frozen"},
     {"method": "GET", "path": "/api/projects/:id/fs-attribution"},
     {"method": "GET", "path": "/api/projects/:id/git-config"},
@@ -449,6 +450,7 @@
     {"method": "GET", "path": "/api/system/diagnostics/auto-snapshots/latest"},
     {"method": "POST", "path": "/api/system/diagnostics/client-report"},
     {"method": "GET", "path": "/api/system/diagnostics/export"},
+    {"method": "GET", "path": "/api/system/diagnostics/export/status"},
     {"method": "POST", "path": "/api/system/diagnostics/terminal-events"},
     {"method": "GET", "path": "/api/system/egress-overview"},
     {"method": "GET", "path": "/api/system/health"},

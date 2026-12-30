@@ -113,7 +113,10 @@ async function checkUpdate(opts?: { manual?: boolean }) {
   if (checking.value) return
   checking.value = true
   try {
-    const res = await updateApi.check()
+    // 手动检查带 force=1（P-20261223-5 S3）：走服务端 skipCache 口，负缓存退避
+    // 窗同样不生效——手动点击就要实时结论，失败如实报 checkError（下方呈现
+    // 分支），不再静默回落旧缓存；自动/静默刷新路径照旧走缓存与负缓存
+    const res = await updateApi.check(opts?.manual ? { params: { force: 1 } } : undefined)
     updateInfo.value = res.data || res
     const info = updateInfo.value
     if (info?.hasUpdate) {

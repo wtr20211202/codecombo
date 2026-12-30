@@ -183,6 +183,13 @@ func (r *CollectionReport) render() string {
 	return string(buf) + "\n"
 }
 
+// RunDeadline runDeadline 的导出薄包装（P-20261223-2 S1）：api 层运行态注入面
+// 对逐项投影复用同一「到截止即放弃」语义，不在 api/system 复刻第二份实现。
+// 残余风险与 runDeadline 相同（goroutine 泄漏到读盘返回，README 已声明）。
+func RunDeadline[T any](deadline time.Time, fn func() T) (T, bool) {
+	return runDeadline(deadline, fn)
+}
+
 // runDeadline 把可能挂在 syscall 里的同步面（stat/walk/statfs）放进 goroutine，
 // 到截止时间即放弃（ok=true 表示超时）。syscall 不可取消——goroutine 只能
 // 泄漏到挂载恢复；这是「诊断工具不能死在它要诊断的故障上」的残余风险，

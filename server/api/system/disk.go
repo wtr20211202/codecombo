@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"codecombo/server/config"
@@ -18,6 +17,10 @@ import (
 const (
 	diskWarnPercent = 80.0
 	diskCritPercent = 90.0
+
+	// diskWatchConfirm 巡检迟滞确认点数（P-20261212-1 抽共享 levelLatch 时
+	// 显式化：磁盘 1 点=抽离前「逐点判定」的逐点等价参数）
+	diskWatchConfirm = 1
 
 	// diskWatchInterval 巡检周期（低频：水位变化以小时计，5 分钟足够）
 	diskWatchInterval = 5 * time.Minute
@@ -110,10 +113,11 @@ func humanMB(mb uint64) string {
 // diskWatchdog 磁盘水位巡检器：跨阈值一次性入账通知中心（Category system），
 // 水位回落到 warn 线以下重新武装（迟滞防刷屏——warn↔crit 间抖动不重复打扰，
 // 只有真正恢复才重置）。采集与投递均可注入：单测造水位数据断言通知构造
-// （80%+ 的真实磁盘在测试环境造不出来）
+// （80%+ 的真实磁盘在测试环境造不出来）。迟滞判定在共享 levelLatch
+// （P-20261212-1 抽出，与内存巡检同一状态机；磁盘参数 confirm=1 /
+// 回落线=warn 线，逐点等价抽离前语义，disk_test.go 原样钉住）
 type diskWatchdog struct {
-	mu    sync.Mutex
-	notfy map[string]string // 卷角色 -> 已通知档位（warn/crit）；缺省 = 已武装
+	latch *levelLatch
 
 	volumesFn func() []diskVolume
 	addFn     func(notification.Notification)
@@ -121,7 +125,7 @@ type diskWatchdog struct {
 
 func newDiskWatchdog(volumesFn func() []diskVolume, addFn func(notification.Notification)) *diskWatchdog {
 	return &diskWatchdog{
-		notfy:     map[string]string{},
+		latch:     newLevelLatch(diskWatchConfirm, diskWarnPercent),
 		volumesFn: volumesFn,
 		addFn:     addFn,
 	}
@@ -130,9 +134,7 @@ func newDiskWatchdog(volumesFn func() []diskVolume, addFn func(notification.Noti
 // reset 停机时清空武装状态（进程内状态，重启即重建；Stop→Start 循环下
 // 不携带旧档位）
 func (w *diskWatchdog) reset() {
-	w.mu.Lock()
-	w.notfy = map[string]string{}
-	w.mu.Unlock()
+	w.latch.reset()
 }
 
 // patrol 单轮巡检：逐卷判档、跨阈值入账。通知走 store 统一投递口
@@ -156,29 +158,9 @@ func (w *diskWatchdog) patrol() {
 
 // cross 单卷档位变迁判定：首跨或升级才入账，回线恢复重新武装
 func (w *diskWatchdog) cross(v diskVolume, add func(notification.Notification)) {
-	w.mu.Lock()
-	if v.Level != "warn" && v.Level != "crit" {
-		delete(w.notfy, v.Role) // 回到 warn 线以下：重新武装，下次跨阈值再报
-		w.mu.Unlock()
-		return
-	}
-	prev, notified := w.notfy[v.Role]
-	if !notified || diskLevelRank(v.Level) > diskLevelRank(prev) {
-		w.notfy[v.Role] = v.Level // 首跨或升级：入账并记档
-		w.mu.Unlock()
+	if lvl := w.latch.observe(v.Role, v.UsedPercent, v.Level); lvl != "" {
 		add(diskNotification(v))
-		return
 	}
-	w.mu.Unlock()
-	// 同档已报 / 降档不打扰（仍在线内，防抖动刷屏）
-}
-
-// diskLevelRank 档位严重度序（warn=1 / crit=2，ok 不参与比较）
-func diskLevelRank(level string) int {
-	if level == "crit" {
-		return 2
-	}
-	return 1
 }
 
 // diskNotifyTitle 中文兜底标题（桌面通知等非模板消费方）：

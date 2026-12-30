@@ -26,6 +26,8 @@ import AboutSettings from './AboutSettings.vue'
 // 即时生效五分区（P-20261003-301 按域拆出）：定时任务/输出哨兵/远程部署/系统监控/
 // 快捷键，无暂存无保存按钮，合并渲染减少弹窗装配面
 import SettingsInstantPanes from './SettingsInstantPanes.vue'
+// 实例标注（P-20261213-1 S4）：远程上下文头部药丸，自包含（本机零渲染）
+import SettingsInstanceBadge from './SettingsInstanceBadge.vue'
 import { OPEN_SETTINGS_EVENT } from '../../utils/openSettings'
 
 // 分区键与标题/关键词词条统一收敛在 settingsSearch.ts（命令面板直达命令共用同一张表）。
@@ -266,6 +268,7 @@ onBeforeUnmount(() => {
             <SettingsOutline />
           </n-icon>
           <span>{{ t('settings.title') }}</span>
+          <SettingsInstanceBadge />
         </div>
         <button
           class="settings-close"

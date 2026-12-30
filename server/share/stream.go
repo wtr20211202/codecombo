@@ -32,8 +32,9 @@ const sseKeepaliveInterval = 15 * time.Second
 // 单 token 访客 ≤5 路，1s 周期开销可忽略
 const sseSizePollInterval = time.Second
 
-// handleStream 终端只读推流（SSE）：hello（尺寸/终态）→ tail（订阅点前
-// 遮蔽尾流快照，base64）→ data*（实时遮蔽字节）→ end（馈线终结）；主机
+// handleStream 终端只读推流（SSE）：hello（尺寸/终态）→ tail（订阅点前种子
+// 快照——P-20261216-2 起为订阅时重播种的整段历史，≤8MB 原始 ≈10.7MB base64
+// 流式写出，base64）→ data*（实时遮蔽字节）→ end（馈线终结）；主机
 // 尺寸变化时插入 resize 帧（{"cols","rows"}，P-20261107-4——先于新尺寸下
 // 重绘的字节送达，访客按主机栅格渲染）；会话改名时插入 rename 帧
 // （{"name"}，P-20261118-9——与 resize 同一 1s 对账 tick，访客页标题跟随）。
@@ -96,7 +97,7 @@ func (s *Service) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// hello：终端尺寸 + 是否已终结 + 分享名（P-20261118-9，访客页据此校准
-	// h1/标签页标题）；tail：订阅点前快照。顺序先于实时订阅消费——订阅点登记
+	// h1/标签页标题）；tail：订阅点前种子快照。顺序先于实时订阅消费——订阅点登记
 	// 在 Subscribe 内部与快照同锁完成，快照与此后的实时通道无重叠无缝隙。
 	// struct 序列化定字段序（map 序列化按键序漂移，访客端解析虽无感，
 	// e2e 断言与日志对账都需要稳定帧形态）
@@ -111,8 +112,8 @@ func (s *Service) handleStream(w http.ResponseWriter, r *http.Request) {
 	if !writeEvent("hello", string(hb)) {
 		return
 	}
-	if len(sub.Tail()) > 0 {
-		if !writeEvent("tail", base64.StdEncoding.EncodeToString(sub.Tail())) {
+	if tail := sub.Tail(); len(tail) > 0 {
+		if !writeTailEvent(w, rc, flusher, tail) {
 			return
 		}
 	}
@@ -201,6 +202,41 @@ func (s *Service) handleStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// tailStreamChunk tail 帧流式写出的分片粒度：54KB 原始字节（3 的倍数，分片
+// 边界不对齐 3 字节模时 base64 编码器内部缓冲补齐，仍逐片直写）→ 72KB 编码
+// 输出，片间 flush 由帧尾统一收口（单事件一次 Flush）
+const tailStreamChunk = 54 * 1024
+
+// writeTailEvent tail 帧流式写出（P-20261216-2 S4①）：事件头直写后经
+// base64.NewEncoder 分片直写 ResponseWriter 再写帧尾——免「事件头 + ≤10.7MB
+// 数据」字符串拼接的双份瞬时内存（订阅时重播种的种子 ≤maxSeedBytes 原始
+// ≈10.7MB base64）。协议不变：StdEncoding 无换行，整帧仍是一个 SSE 事件；
+// 每帧一个写超时与 writeEvent 同纪律
+func writeTailEvent(w http.ResponseWriter, rc *http.ResponseController, flusher http.Flusher, tail []byte) bool {
+	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	if _, err := io.WriteString(w, "event: tail\ndata: "); err != nil {
+		return false
+	}
+	enc := base64.NewEncoder(base64.StdEncoding, w)
+	for off := 0; off < len(tail); off += tailStreamChunk {
+		end := off + tailStreamChunk
+		if end > len(tail) {
+			end = len(tail)
+		}
+		if _, err := enc.Write(tail[off:end]); err != nil {
+			return false
+		}
+	}
+	if err := enc.Close(); err != nil { // 冲出编码器内部余量与 padding
+		return false
+	}
+	if _, err := io.WriteString(w, "\n\n"); err != nil {
+		return false
+	}
+	flusher.Flush()
+	return true
 }
 
 // writeSSEEnd 直播源未装配时的降级流：一帧 hello(ended) + end 即关

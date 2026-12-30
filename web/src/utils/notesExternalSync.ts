@@ -24,7 +24,9 @@ function sameNoteTags(a?: string[], b?: string[]): boolean {
  * 未变更条目复用 prev 的对象引用（Vue keyed 行零 DOM 写入的依据），变更/新增
  * 用 next 的条目，next 缺失的 id 自然落出。deletedAt/deletedBy 只比有无（软删
  * 篇不入在册清单，字段仅防御性对齐）；tags 逐位比对（S3 侧栏徽记数据源——
- * 仅改标签的写入无 updatedAt 以外变化面，漏比会复用旧对象致徽记陈旧）。
+ * 仅改标签的写入无 updatedAt 以外变化面，漏比会复用旧对象致徽记陈旧）；
+ * untitledSeq 比对（P-20261210-1——他端清空标题重分配/硬清回收站释号后本端
+ * 重拉，漏比会复用旧对象停在陈旧号，与他端显示不一致）。
  */
 export function mergeNoteLists(prev: MultiNoteMeta[], next: MultiNoteMeta[]): MultiNoteMeta[] {
   const prevById = new Map(prev.map(n => [n.id, n]))
@@ -33,6 +35,7 @@ export function mergeNoteLists(prev: MultiNoteMeta[], next: MultiNoteMeta[]): Mu
     if (!old) return n
     if (old.title === n.title && old.updatedAt === n.updatedAt && old.size === n.size
       && !!old.deletedAt === !!n.deletedAt && !!old.deletedBy === !!n.deletedBy
+      && old.untitledSeq === n.untitledSeq
       && sameNoteTags(old.tags, n.tags)) {
       return old
     }

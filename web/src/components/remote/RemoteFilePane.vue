@@ -49,7 +49,7 @@ const {
   cwd, entries, loading, checked, filteredEntries,
   crumbs, joinPath, fileErrMsg,
   list, enter, up,
-  showPathInput, pathDraft, openPathEdit, jumpPath,
+  showPathInput, pathDraft, openPathEdit, clickCrumb, jumpPath,
   recentPaths, pinnedPaths, togglePinPath,
   uploadInput, pickUpload, onUploadPicked, uploadFiles,
   download, mkdir, rename, remove,
@@ -249,9 +249,12 @@ defineExpose({ reload: list })
         @keyup.esc="showPathInput = false"
         @blur="showPathInput = false"
       />
+      <!-- 路径导航（点面包屑空白区/末段即进编辑态，P-20261216-1 点栏即编辑；
+           非末段点击仍上跳；铅笔按钮保留为既有显式入口） -->
       <n-breadcrumb
         v-else
         class="rf-crumbs"
+        @click.self="openPathEdit()"
       >
         <n-breadcrumb-item
           v-for="c in crumbs"
@@ -259,7 +262,7 @@ defineExpose({ reload: list })
         >
           <span
             class="rf-crumb"
-            @click="cwd = c.path"
+            @click="clickCrumb(c)"
           >{{ c.name === '/' ? '/' : c.name }}</span>
         </n-breadcrumb-item>
       </n-breadcrumb>

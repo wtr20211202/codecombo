@@ -283,6 +283,12 @@ func RegisterRoutes(r *gin.Engine, dev ...bool) RouteTable {
 		// 采集器同时被 CLI `codecombo diagnostics` 复用；clientReport=1 条件
 		// 关联 5 分钟会话窗内的浏览器侧报告（P-20261126-2 S2）
 		api.GET("/system/diagnostics/export", system.DiagnosticsExport)
+		// 导出状态只读面（P-20261223-2 S3）：{running, startedAt, elapsedMs,
+		// cooldownRemainingMs, lastRun}——只有计数与时间（errMsg 经 Redactor 脱敏
+		// + 截断）。前端导出流程据此排队等待并如实提示成败（直链不经 axios，
+		// 409/429 只落浏览器下载条）；agent 可据 lastRun.errCode/durationMs 判断
+		// 导出成败。与导出同鉴权组（组中间件四件套），不占单飞/冷却（只读快照）
+		api.GET("/system/diagnostics/export/status", system.DiagnosticsExportStatus)
 		// 自动快照读取面（P-20261127-6 S5）：周期落盘的内存态证据存档清单 +
 		// 最新一份直取——agent 判读崩溃问题时先拉快照对比（崩溃后第一时间取证
 		// 而非等手动导出）。组中间件四件套承担鉴权（与 export 同级管理面）；
@@ -895,6 +901,11 @@ func RegisterRoutes(r *gin.Engine, dev ...bool) RouteTable {
 		// 是私有内容，不落浏览器/共享代理缓存；写入类路由无内容外发不挂
 		api.GET("/projects/:id/file-policy", mw.NoStore(), files.GetFilePolicy)
 		api.GET("/projects/:id/file", mw.NoStore(), files.ReadFile)
+		// 批量存在性核实（P-20261213-1 定向修复）：布局恢复链打开前核实持久化
+		// 清单以剔除已删路径——查询面恒 200 逐条布尔，不为缺失目标出 4xx
+		//（file-policy/file 对缺失回 404 的既有语义不变）。读面挂 no-store：
+		// stat 结果随盘面实时变，陈旧缓存与逐条布尔契约相悖
+		api.POST("/projects/:id/files/exists", mw.NoStore(), files.FilesExists)
 		api.GET("/projects/:id/file/download", mw.NoStore(), files.DownloadFile)
 		// 项目文件直接预览（P-20261119-4 S2）：编辑器复用分享预览管线的
 		// auth 门控端点族——渲染/供给判定全在 server/filepreview 单一事实源，

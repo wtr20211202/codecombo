@@ -54,9 +54,9 @@ type ProjectRoots interface {
 // Unfiltered 决定，源头 feeder 侧生效，访客面不存在任何渲染过滤（脚本绕过即得
 // 原文的那种「过滤」不成立）
 type TerminalLive interface {
-	// Subscribe 为访客开一路只读订阅（尾流快照 + 实时通道 + 终结信号）；
-	// 单 token 并发访客超限返回错误（SSE 端点映射 429）。unfiltered 取分享
-	// 记录（记录是遮蔽配置单一事实源，馈线模式不符由源侧整条替换）
+	// Subscribe 为访客开一路只读订阅（种子快照 + 实时通道 + 终结信号；
+	// P-20261216-2 起种子是订阅时重播种的整段历史而非尾流拷贝；单 token
+	// 并发访客超限返回错误 SSE 429）。unfiltered 取分享记录（遮蔽配置单一事实源）
 	Subscribe(token, sessionID string, unfiltered bool) (LiveSubscription, error)
 	// Unwire 撤销 token 的馈线（访客面自身不调用；管理面撤销/轮换经装配层触发）
 	Unwire(token string)

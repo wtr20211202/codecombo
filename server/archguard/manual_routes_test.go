@@ -141,6 +141,10 @@ var manualWhitelist = map[string]string{
 	"/api/projects/:id/numstat":         "工作区逐文件行数统计（变更树「复制变更摘要」数据面）",
 	"/api/projects/:id/todos":           "TODO/FIXME 标记聚合（TODO 面板数据面）",
 	"/api/projects/:id/file/hunks":      "文件 hunk 切分（差异视图 hunk 级 UI 数据面）",
+	// 批量存在性核实（P-20261213-1）：布局恢复链打开前核实清单剔除已删路径
+	//（恒 200 逐条布尔）——浏览器工作台内部数据面，agent 无操作面（取存在性
+	// 证据走 GET file-policy 既有能力面）
+	"/api/projects/:id/files/exists": "批量存在性核实（布局恢复链防死条目盲开 404，前端专用）",
 	// 项目文件直接预览六端点（P-20261119-4）：主人侧 UI 能力（编辑器统一双
 	// 视图「原文件↔预览」取数面），无 agent 操作面（提案钉死）——渲染/字节
 	// 供给由前端 iframe/img/video 与 fetch 消费
@@ -178,21 +182,21 @@ var manualWhitelist = map[string]string{
 	// 进同一 5 分钟会话窗，供导出以 state/terminal-events.json 入 zip；agent 取
 	// 证据面同样走导出包直读（窗口内直连形态），不建议直调
 	"/api/system/diagnostics/terminal-events": "终端事件取证上传（设置·服务日志 UI 内部写面；证据消费走导出包内 state/terminal-events.json）",
-	"/api/remotehosts/export":               "主机配置导出（设置 UI 迁移面，口令在请求体）",
-	"/api/remotehosts/import":               "主机配置导入（同上）",
-	"/api/remotehosts/:id/duplicate":        "主机复制（列表右键 UI）",
-	"/api/remotehosts/:id/hostkey":          "SSH 主机密钥 TOFU 指纹查看/重置（安全 UI；重置是合法迁移的人工裁决）",
-	"/api/remotehosts/:id/terminals":        "远程主机终端 REST 面（远程终端视图消费，WS 通道已在手册 remote 节）",
-	"/api/remotehosts/:id/paste-image":      "远程终端粘贴图片（远程终端视图剪贴板面）",
-	"/api/notifications/prefs":              "通知偏好读写（设置 UI）",
-	"/api/notifications/webhook-test":       "外发推送测试（设置 UI）",
-	"/api/notifications/dismiss-batch":      "批量移除（通知中心批量 UI；单条 dismiss 已在手册）",
-	"/api/notifications/clear":              "清空通知（通知中心 UI）",
-	"/api/notifications/snooze":             "稍后提醒打标（通知中心 UI）",
-	"/api/recordings":                       "审批窗口过程实况录制回放（值班大屏消费，录制默认关）",
-	"/api/watch/":                           "文件监听降级开关与跨项目变更活动流（前端数据面；能力项 watch-fallback 同源）",
-	"/api/deploy-config":                    "部署配置读写（部署面板编辑 UI；执行面 POST /api/deploy 已在手册）",
-	"/api/deploy/binaries":                  "部署器二进制扫描（部署面板 UI）",
+	"/api/remotehosts/export":                 "主机配置导出（设置 UI 迁移面，口令在请求体）",
+	"/api/remotehosts/import":                 "主机配置导入（同上）",
+	"/api/remotehosts/:id/duplicate":          "主机复制（列表右键 UI）",
+	"/api/remotehosts/:id/hostkey":            "SSH 主机密钥 TOFU 指纹查看/重置（安全 UI；重置是合法迁移的人工裁决）",
+	"/api/remotehosts/:id/terminals":          "远程主机终端 REST 面（远程终端视图消费，WS 通道已在手册 remote 节）",
+	"/api/remotehosts/:id/paste-image":        "远程终端粘贴图片（远程终端视图剪贴板面）",
+	"/api/notifications/prefs":                "通知偏好读写（设置 UI）",
+	"/api/notifications/webhook-test":         "外发推送测试（设置 UI）",
+	"/api/notifications/dismiss-batch":        "批量移除（通知中心批量 UI；单条 dismiss 已在手册）",
+	"/api/notifications/clear":                "清空通知（通知中心 UI）",
+	"/api/notifications/snooze":               "稍后提醒打标（通知中心 UI）",
+	"/api/recordings":                         "审批窗口过程实况录制回放（值班大屏消费，录制默认关）",
+	"/api/watch/":                             "文件监听降级开关与跨项目变更活动流（前端数据面；能力项 watch-fallback 同源）",
+	"/api/deploy-config":                      "部署配置读写（部署面板编辑 UI；执行面 POST /api/deploy 已在手册）",
+	"/api/deploy/binaries":                    "部署器二进制扫描（部署面板 UI）",
 }
 
 // liveKey 真实路由的（归一方法, 归一路径）键。

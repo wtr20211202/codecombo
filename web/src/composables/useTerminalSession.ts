@@ -618,22 +618,20 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
     // 失败红装饰行（xterm DOM 覆盖层，不写 PTY 字节流，输出零污染），失败命令
     // 另记会话级记录供右键「交给 agent 修」。重放段不记（同行号记账口径——
     // 重放段光标读数不可信，见上；重挂恢复走 R 后内容重锚）。无 shell 集成的
-    // 会话没有 D 帧，天然零变化。失败 D 事件直接取 seg.events 原始对象——
-    // sink 已在事件上盖章 command/replayed，与 takePendingFailure 的副本字段
-    // 一致（外抛已在段循环即时完成，此处只补装饰）
-    const dEvent = seg.events.find((ev) => ev.type === 'D' && !ev.replayed)
-    if (dEvent && !dEvent.replayed) {
+    // 会话没有 D 帧，天然零变化。复用上面排除了重放的同一个事件。
+    if (segD) {
       const markRec = commandOutputLines.get(sessionId)
       if (markRec && markRec.endLine !== null) {
-        markCommandOutcome(sessionId, dEvent.exitCode ?? 0, dEvent.command, markRec)
+        markCommandOutcome(sessionId, segD.exitCode ?? 0, segD.command, markRec)
       } else if (markRec) {
         // tmux 滞后帧：endLine 未落账（D 时刻光标不可信），延迟到重绘批
         // 收尾后再注册——届时提示符已渲染，光标行 - 1 即输出末行
         const deferredStart = markRec.startLine
         setTimeout(() => {
+          if (commandOutputLines.get(sessionId) !== markRec) return
           const line = cursorContentLine(sessionId)
           if (line === null || line < deferredStart) return
-          markCommandOutcome(sessionId, dEvent.exitCode ?? 0, dEvent.command, {
+          markCommandOutcome(sessionId, segD.exitCode ?? 0, segD.command, {
             startLine: deferredStart,
             endLine: line - 1,
           })
@@ -647,8 +645,8 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
   // 调用数从段数收敛到「带帧段数 + 1」；带帧段单独走 writeSegmentNow，保行号
   // 记账/装饰锚定与实况路径逐段同刻
   function drainDeferredWrites(): void {
+    if (!deferredWrites.length) return
     const segs = deferredWrites.drain()
-    if (segs.length === 0) return
     let batch: Uint8Array[] = []
     let batchBytes = 0
     const flushBatch = (): void => {
@@ -948,12 +946,13 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
           }
           // 写入分流：不可见入队（有界），可见先清积压再直写——顺序由段循环
           // 的全序保证，队列帧恒先于其后到达的帧上屏
-          segAt.set(seg, Date.now())
+          if (seg.events.length) segAt.set(seg, Date.now())
           if (params.isVisible && !params.isVisible()) {
             deferredWrites.enqueue(seg)
           } else {
             drainDeferredWrites()
-            writeSegmentNow(seg)
+            if (seg.events.length) writeSegmentNow(seg)
+            else writeTermDataDirect(seg.write)
           }
         }
       })
@@ -1429,6 +1428,7 @@ export function useTerminalSession(params: UseTerminalSessionParams) {
 
   // 彻底释放：close ws / disconnect observer / dispose term / 移出共享 Map
   function dispose(): void {
+    deferredWrites.clear()
     window.removeEventListener('focus', onWindowFocusRetry)
     detachWakeRecovery()
     imagePasteDetach?.()

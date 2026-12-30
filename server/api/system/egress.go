@@ -130,7 +130,7 @@ func EgressProjection() (gin.H, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, auditTotal, err := store.Get().Audit.List(1, 0)
+	auditTotal, err := store.Get().Audit.Count()
 	if err != nil {
 		return nil, err
 	}

@@ -210,6 +210,29 @@ describe('useNotesMulti', () => {
     expect(notes.notes.value[0]?.id).toBe('n-new')
   })
 
+  it('untitledSeq 链路贯通（P-20261210-1）：建空标题篇响应序号进清单；保存响应换号/释号同步清单面', async () => {
+    // 建空标题篇：响应携服务端分配的 seq=2 → toMeta 白名单贯通进清单
+    createMock.mockResolvedValue({ data: { ...full('n-seq', '', ''), untitledSeq: 2 } })
+    const notes = await setup()
+    await notes.createNote('')
+    expect(notes.notes.value.find(n => n.id === 'n-seq')?.untitledSeq).toBe(2)
+
+    // 清空标题重分配：保存响应携新号 → applySaved 同步清单（tab/侧栏显示源）
+    saveMock.mockResolvedValue({ data: { id: 'n-seq', title: '', content: 'x', updatedAt: '2026-11-07T11:00:00Z', size: 1, untitledSeq: 7 } })
+    notes.edit('n-seq', 'x')
+    await vi.advanceTimersByTimeAsync(NOTES_SAVE_DEBOUNCE_MS)
+    await flushPromises()
+    expect(notes.notes.value.find(n => n.id === 'n-seq')?.untitledSeq).toBe(7)
+
+    // 命名释放：保存响应归 0/缺省 → 清单摘除序号（不摘会停在陈旧号）
+    saveMock.mockResolvedValue({ data: { id: 'n-seq', title: '有名字', content: 'x', updatedAt: '2026-11-07T12:00:00Z', size: 1 } })
+    notes.edit('n-seq', 'x')
+    await vi.advanceTimersByTimeAsync(NOTES_SAVE_DEBOUNCE_MS)
+    await flushPromises()
+    expect(notes.notes.value.find(n => n.id === 'n-seq')?.untitledSeq).toBeUndefined()
+    expect(notes.notes.value.find(n => n.id === 'n-seq')?.title).toBe('有名字')
+  })
+
   it('空库占位默认篇：清单空时合成 default 占位（零 GET 副作用），首写经 default-upsert 落真身', async () => {
     listMock.mockResolvedValue({ data: [] })
     const getBefore = getMock.mock.calls.length

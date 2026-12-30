@@ -32,13 +32,17 @@
       "item": "editor.openFiles / activeIndex / splitOpen / splitFiles / splitActiveFile / splitDirection",
       "lane": "collect",
       "collectNs": "editor",
+      "writerNs": "editor",
+      "writerFn": [
+        "saveEditorPrunedLayout"
+      ],
       "refresh": "✓ restoreLayoutState（projectRestored 守卫）",
       "routeTrip": "✓ 保持（boot 恢复）",
       "multiTab": "后写赢（键级补丁+脏键 diff，未动键零写）",
       "crossBrowser": "✓（实例记录不依赖设备）",
       "crossMachine": "跟随数据目录（uiState kind 实例键）",
       "clear": "项目切换静默清空（openfiles/core.ts:124，语义对齐页面刷新）",
-      "note": "untitled 草稿/diff/预览签不入持久化清单；分屏组清单 SPLIT_FILES_MAX=20 截旧（useLayoutState 收口）"
+      "note": "untitled 草稿/diff/预览签不入持久化清单；分屏组清单 SPLIT_FILES_MAX=20 截旧（useLayoutState 收口）；P-20261213-1 增专用写端 saveEditorPrunedLayout：恢复链核实打开清单存在性后只对确有剔除的子键补丁（防已删路径恢复时逐个盲开 404）"
     },
     {
       "id": "fileTree.expandedDirs",
@@ -134,7 +138,7 @@
     },
     {
       "id": "remoteConsole",
-      "item": "remoteConsole.tabs / groups / open / sidebarCollapsed",
+      "item": "remoteConsole.tabs / groups / rootOrder / open / sidebarCollapsed",
       "lane": "writer",
       "writerNs": "remoteConsole",
       "writerFn": ["saveRemoteConsoleState"],

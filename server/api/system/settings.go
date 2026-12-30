@@ -1203,7 +1203,10 @@ func HealthCheck(c *gin.Context) {
 		}
 	}
 	// 内存观测（决策门 M5.2）：长会话 RSS 观察项——健康端点顺带暴露内存水位，
-	// 供外部监控/排查读取；HeapAlloc=存活堆，Sys=向 OS 申请的总量
+	// 供外部监控/排查读取；HeapAlloc=存活堆。注意 Sys≠常驻内存：Sys 是 Go
+	// 运行时向 OS 申请过的预留总量（基本只增不减），真实占用看
+	// /api/system/health 的 resources.process.rssMB（P-20261212-1）。
+	// 字段保留不删：外部监控/排障在读，公开端点契约不变
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 	c.JSON(http.StatusOK, gin.H{

@@ -39,12 +39,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// filePreviewMediaBase 项目内预览端点的相对基座（前端按 projectId+path 拼
-// raw/htmlview/media/embed URL 的唯一落字点；*rel 通配回源端点为
-// <base href> 的落点）
-func filePreviewMediaBase(projectID string) string {
-	return "/api/projects/" + projectID + "/file"
-}
+// URL 前缀规则（P-20261213-2，原 filePreviewMediaBase 落字点已散化为三类
+// 不依赖前缀的形态——服务端继续不感知代理前缀，绝不读 X-Forwarded-* 类
+// 请求头：直连远端的客户端可自带该头，值会进 <base href>/src/action）：
+//  1. 独立文档（htmlview 的 <base href>、嵌入壳页的 Endpoint、壳页全幅/
+//     退出互转）用**相对引用**——浏览器按文档自身 URL 解析，本机与
+//     /proxy/<id> 代理两形态解析结果等价（文档 URL 的目录恰是端点所在
+//     目录）；
+//  2. 渲染进主应用 DOM 的 docx 载荷（img src / 嵌入 href）相对路径会按
+//     应用页面 URL 解析，只能由知道实例上下文的前端给前缀——落
+//     preview.MediaBaseToken 占位，前端 FilePreviewView 按
+//     instanceApiBase()（/api 或 /proxy/<id>/api）代入；
+//  3. raw/htmlview/media/embed 等请求 URL 由前端 filePreviewURL.ts /
+//     instanceApiBase() 构造，不经服务端。
+//
+// 分享侧（/s/<token>/…）不经代理且服务端自知前缀，不走本规则。
 
 // resolvePreviewTarget 预览端点族的公共前半：path 参数 → SafeJoinProject
 // → stat（目录 400/缺失 404/越界 403，错误码与 ReadFile 同族）。返回绝对
@@ -89,7 +98,8 @@ func previewLang(c *gin.Context, r *http.Request) string {
 // GetFilePreview GET /api/projects/:id/file/preview?path=&lang=
 // 预览元数据 + 渲染类 payload 的单端点：
 //   - docx/doc：服务端抽取文本结构渲染净化 HTML（payload.html；图片/嵌入
-//     链接经 MediaURLs 注入指向 media/embed 端点）；
+//     链接经 MediaURLs 注入——媒体基座以 MediaBaseToken 占位，调用方须把
+//     token 替换为 API 基座后才能直接使用，见 default 分支注释）；
 //   - csv/tsv/xlsx：服务端解析渲染净化表格（payload.html）；
 //   - md：只回 kind 不产 payload（评审必改2 定案 (a)——前端预览复用既有
 //     marked+DOMPurify 管线，服务端 md 渲染零新增=双实现消失）；
@@ -145,12 +155,16 @@ func GetFilePreview(c *gin.Context) {
 		default: // KindDocx
 			projectID := c.Param("id")
 			docPath := relPath
+			// 载荷契约（P-20261213-2）：img src / 嵌入 href 以 MediaBaseToken
+			// 占位开头（token + /projects/<id>/file/media|embed），仓内唯一消费
+			// 方 FilePreviewView 在 v-html 渲染前按 instanceApiBase() 代入——
+			// 服务端不感知代理前缀。载荷不再携带任何 /api 绝对路径
 			urls := &preview.MediaURLs{
 				Media: func(m string) string {
-					return preview.DocxMediaURL(filePreviewMediaBase(projectID)+"/media", docPath, m)
+					return preview.DocxMediaURL(preview.MediaBaseToken+"/projects/"+projectID+"/file/media", docPath, m)
 				},
 				Embed: func(e string) string {
-					return preview.DocxEmbedURL(filePreviewMediaBase(projectID)+"/embed", docPath, e)
+					return preview.DocxEmbedURL(preview.MediaBaseToken+"/projects/"+projectID+"/file/embed", docPath, e)
 				},
 			}
 			body, err = preview.RenderDocHTML(content, lang, urls)
@@ -212,11 +226,12 @@ func GetFileRel(c *gin.Context) {
 	if p == nil {
 		return
 	}
-	// gin 通配参数保持百分号编码（浏览器按段编码 CJK/空格）——先解码再归一
+	// gin 通配参数已解码（默认 UseRawPath=false、UnescapePathValues=true，
+	// 与旧注释「保持百分号编码」的描述相反），不再二次解码——文件名含
+	//「%+两位十六进制」字面量（如 a%20b.md）二次解码会变成别的名字致 404
+	//（P-20261218-2）。穿越防线不受影响：%2e%2e 被 gin 一次解码成 .. 照拒；
+	// %252e%252e 保持字面量、不含 ..、按字面文件名寻址 404，无新穿越面
 	rel := strings.TrimPrefix(c.Param("rel"), "/")
-	if dec, derr := url.PathUnescape(rel); derr == nil {
-		rel = dec
-	}
 	rel = NormalizeRelPath(rel)
 	if rel == "" || rel == "." {
 		shared.ErrorWithCode(c, shared.CodeFilesNotFound, "file not found", nil)
@@ -330,7 +345,10 @@ func GetFileEmbed(c *gin.Context) {
 		}
 	}
 	if ui && preview.ServeEmbedShell(c.Writer, c.Request, part.Name, part.Size, payload, preview.EmbedShellCfg{
-		Endpoint: filePreviewMediaBase(c.Param("id")) + "/embed",
+		// Endpoint 相对裸段 embed（P-20261213-2）：壳页文档恒由本端点自身
+		//（ui=1 分型）提供，其 URL 目录即端点所在目录——相对引用在 /api 与
+		// /proxy/<id>/api 两形态下解析到同一端点，服务端不感知代理前缀
+		Endpoint: "embed",
 		Path:     c.Query("path"),
 		Entry:    c.Query("e"),
 	}) {
@@ -345,12 +363,14 @@ func GetFileEmbed(c *gin.Context) {
 }
 
 // GetFileHtmlView GET /api/projects/:id/file/htmlview?path=[&scripts=1]
-// html 档沙箱预览：读取 html、注入 <base href="/api/projects/:id/file/rel/
-// <目录>/"> 后以 text/html 供 iframe 引用——相对 css/img 子资源按层级回源
-// 项目根。脚本隔离与分享访客面同款红线（P-20261020-4）：默认 CSP sandbox
-// （脚本全禁）；显式 ?scripts=1 时只加 allow-scripts——脚本页保持不透明
-// 源，绝不叠加 allow-same-origin（父页是登录态，same-origin 泄露面比分享
-// 访客更敏感），表单/弹窗/顶层导航仍被沙箱禁用。
+// html 档沙箱预览：读取 html、注入相对 <base href="rel/<目录>/">（P-20261213-2：
+// 浏览器按文档自身 URL 解析——文档 URL 的目录恰是 /api/projects/:id/file/
+// [前缀自动跟随 /proxy/<id> 形态]，本机解析结果与旧绝对路径等价）后以
+// text/html 供 iframe 引用——相对 css/img 子资源按层级回源项目根。脚本
+// 隔离与分享访客面同款红线（P-20261020-4）：默认 CSP sandbox（脚本全禁）；
+// 显式 ?scripts=1 时只加 allow-scripts——脚本页保持不透明源，绝不叠加
+// allow-same-origin（父页是登录态，same-origin 泄露面比分享访客更敏感），
+// 表单/弹窗/顶层导航仍被沙箱禁用。
 func GetFileHtmlView(c *gin.Context) {
 	absPath, relPath, info, ok := resolvePreviewTarget(c)
 	if !ok {
@@ -371,7 +391,10 @@ func GetFileHtmlView(c *gin.Context) {
 		return
 	}
 	dir := path.Dir(relPath)
-	base := filePreviewMediaBase(c.Param("id")) + "/rel/"
+	// 相对基座（P-20261213-2）：rel/<目录>/ 由浏览器按文档 URL 目录
+	// （…/file/）解析——绝对 /api 前缀在代理形态下会打回本机，相对形态
+	// 自动带上实际前缀；目录段仍逐段转义
+	base := "rel/"
 	if dir != "." && dir != "" {
 		segs := strings.Split(dir, "/")
 		for i := range segs {

@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useInstanceStore } from '../../stores/instance'
 import { useI18n } from '../../composables/useI18n'
 import { useOverlayDwell } from '../../composables/useOverlayDwell'
-import { getInstanceDisplayName } from './instanceStatus'
+import { getInstanceDisplayName } from '../../utils/instanceStatus'
 
 // 实例切换全屏遮罩：盖住切换期间（新实例项目拉取 + 路由决策 + 视图 remount）
 // 的陈旧 UI，等新视图首帧渲染后淡出

@@ -147,6 +147,13 @@ export function useRemoteFileBrowser(deps: UseRemoteFileBrowserDeps) {
     showPathInput.value = true
   }
 
+  /** 面包屑点击（P-20261216-1 点栏即编辑）：末段（当前目录）原 `cwd = c.path`
+   *  是 no-op——改为进编辑态（带当前路径预填，所见即所点）；非末段仍上跳 */
+  function clickCrumb(c: { name: string; path: string }) {
+    if (c.path === cwd.value) openPathEdit()
+    else cwd.value = c.path
+  }
+
   function jumpPath() {
     const raw = pathDraft.value.trim()
     showPathInput.value = false
@@ -374,6 +381,7 @@ export function useRemoteFileBrowser(deps: UseRemoteFileBrowserDeps) {
     showPathInput,
     pathDraft,
     openPathEdit,
+    clickCrumb,
     jumpPath,
     recentPaths,
     pinnedPaths,

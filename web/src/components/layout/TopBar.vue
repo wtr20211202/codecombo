@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, h, inject, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, h, inject, watch, onMounted, onBeforeUnmount } from 'vue'
 import type { Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { NIcon, NSelect, NDropdown, createDiscreteApi, type SelectOption } from 'naive-ui'
@@ -24,6 +24,7 @@ import { useLayoutLockStore } from '../../stores/layoutLock'
 import { useDndStore } from '../../stores/dnd'
 import { isManualDndActive, manualDndRemainingMs, DND_MANUAL_QUICK_MS } from '../../utils/dndSchedule'
 import { useI18n } from '../../composables/useI18n'
+import { useKeymapStore, keycapParts } from '../../stores/keymap'
 import { useNarrowLayout } from '../../composables/useNarrowLayout'
 import { formatBadgeCount } from '../../utils/badge'
 
@@ -35,9 +36,22 @@ const lockStore = useLockStore()
 // 布局锁定（P-20261003-180）：防误拖 toggle（本组件提供顶栏入口，命令面板同名命令同源）
 const layoutLock = useLayoutLockStore()
 const { t } = useI18n()
-// 窄屏（P-20261019-7）：≤700px 工作区收成单栏；≤900px 顶栏先进入紧凑档
-// （低频图标收进「更多」下拉）——768px 平板横屏下原顶栏已溢出 29px
-const { compactTopbar } = useNarrowLayout()
+// 视口断点仍由 useNarrowLayout 管理。侧栏展开或拖宽时还需按顶栏实际
+// 可用宽度收起动作，菜单与可见按钮共用同一个状态。
+const { compactTopbar, narrow } = useNarrowLayout()
+const header = ref<HTMLElement>()
+const headerWidth = ref(Infinity)
+const compact = computed(() => compactTopbar.value || headerWidth.value < 790)
+const minimal = computed(() => narrow.value || headerWidth.value < 630)
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  if (!header.value || typeof ResizeObserver === 'undefined') return
+  observer = new ResizeObserver(([entry]) => {
+    if (entry) headerWidth.value = entry.borderBoxSize?.[0]?.inlineSize ?? entry.target.clientWidth
+  })
+  observer.observe(header.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
 
 const { message } = createDiscreteApi(['message'], {
   configProviderProps: computed(() => ({
@@ -132,7 +146,9 @@ const emit = defineEmits<{
 
 // 跨平台修饰键标签：macOS 显示 ⌘，其它平台显示 Ctrl
 const isMacPlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '')
-const modKeyLabel = isMacPlatform ? '⌘' : 'Ctrl'
+const keymap = useKeymapStore()
+const paletteShortcut = computed(() => keycapParts(keymap.combos.commandPalette)
+  .map(key => key === 'Ctrl' && isMacPlatform ? '⌘' : key).join(' '))
 
 const currentAheadBehind = computed(() =>
   aheadBehindMap.value[projectStore.currentProjectId || ''] || { ahead: 0, behind: 0 },
@@ -198,7 +214,7 @@ const moreActionsOptions = computed(() => {
     { type: 'divider', key: 'd1' } as const,
     { label: t('layout.removeProject'), key: 'remove', icon: () => h(NIcon, null, { default: () => h(TrashOutline) }) },
   ]
-  if (!compactTopbar.value) return base
+  if (!compact.value) return base
 
   const remote = [
     { label: t('toolbar.fetch'), key: 'fetch', disabled: remoteLoading.value, icon: () => h(NIcon, null, { default: () => h(CloudDownloadOutline) }) },
@@ -253,7 +269,11 @@ defineExpose({ handlePull, handleFetch })
 </script>
 
 <template>
-  <div class="ide-header">
+  <div
+    ref="header"
+    class="ide-header"
+    :class="{ compact, minimal }"
+  >
     <!-- 返回首页 -->
     <ToolButton
       size="small"
@@ -299,7 +319,7 @@ defineExpose({ handlePull, handleFetch })
         <SearchOutline />
       </n-icon>
       <span class="search-placeholder">{{ t('commandPalette.title') }}</span>
-      <kbd class="search-kbd">{{ modKeyLabel }} K</kbd>
+      <kbd class="search-kbd">{{ paletteShortcut }}</kbd>
     </button>
 
     <div style="flex: 1" />
@@ -310,9 +330,13 @@ defineExpose({ handlePull, handleFetch })
         class="grouped-btn"
         :disabled="remoteLoading"
         :title="t('toolbar.fetch')"
+        :aria-label="t('toolbar.fetch')"
         @click="handleFetch"
       >
-        <n-icon size="13" data-icon-action="git.fetch">
+        <n-icon
+          size="13"
+          data-icon-action="git.fetch"
+        >
           <CloudDownloadOutline />
         </n-icon>
         <span class="grouped-label">{{ t('toolbar.fetch') }}</span>
@@ -321,9 +345,13 @@ defineExpose({ handlePull, handleFetch })
         class="grouped-btn"
         :disabled="remoteLoading"
         :title="t('toolbar.pull')"
+        :aria-label="t('toolbar.pull')"
         @click="handlePull"
       >
-        <n-icon size="13" data-icon-action="git.pull">
+        <n-icon
+          size="13"
+          data-icon-action="git.pull"
+        >
           <ArrowDownCircleOutline />
         </n-icon>
         <span class="grouped-label">{{ t('toolbar.pull') }}</span>
@@ -332,9 +360,13 @@ defineExpose({ handlePull, handleFetch })
         class="grouped-btn primary"
         :disabled="remoteLoading"
         :title="t('toolbar.push')"
+        :aria-label="t('toolbar.push')"
         @click="emit('openPushDialog')"
       >
-        <n-icon size="13" data-icon-action="git.push">
+        <n-icon
+          size="13"
+          data-icon-action="git.push"
+        >
           <CloudUploadOutline />
         </n-icon>
         <span class="grouped-label">{{ t('toolbar.push') }}</span>
@@ -357,7 +389,10 @@ defineExpose({ handlePull, handleFetch })
         :aria-label="t('layout.moreActions')"
         data-testid="topbar-more"
       >
-        <n-icon size="14" data-icon-action="common.more">
+        <n-icon
+          size="14"
+          data-icon-action="common.more"
+        >
           <EllipsisHorizontalOutline />
         </n-icon>
       </ToolButton>
@@ -484,6 +519,7 @@ defineExpose({ handlePull, handleFetch })
 <style scoped>
 .ide-header {
   height: 40px;
+  container-type: inline-size;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-default);
   padding: 0 var(--space-3);
@@ -513,13 +549,18 @@ defineExpose({ handlePull, handleFetch })
   color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
-  transition: all var(--motion-base);
+  transition: background-color var(--motion-base), color var(--motion-base), border-color var(--motion-base);
   max-width: 280px;
+  min-width: 0;
 }
 .header-search-trigger:hover {
   border-color: var(--brand-accent);
   background: var(--bg-hover);
   color: var(--text-secondary);
+}
+.ide-header button:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: -2px;
 }
 .header-search-trigger .search-placeholder {
   flex: 1;
@@ -536,6 +577,7 @@ defineExpose({ handlePull, handleFetch })
   background: var(--bg-canvas);
   color: var(--text-secondary);
   letter-spacing: 0.05em;
+  white-space: nowrap;
 }
 
 .header-btn-group {
@@ -560,7 +602,7 @@ defineExpose({ handlePull, handleFetch })
   font-family: var(--font-ui);
   cursor: pointer;
   border-radius: var(--radius-md);
-  transition: all var(--motion-base);
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
 }
 .grouped-btn:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -580,7 +622,7 @@ defineExpose({ handlePull, handleFetch })
 /* 窄视口：同步动作组收成图标按钮（title 提供 tooltip）——
    CJK 两字标签在挤压下会逐字竖排换行，比溢出更刺眼；
    同时收窄项目选择器、隐藏命令面板快捷键徽标，消除顶栏横向溢出 */
-@media (max-width: 1100px) {
+@container (max-width: 1030px) {
   .header-btn-group .grouped-label { display: none; }
   .header-btn-group .grouped-btn { padding: 0 var(--space-2); }
   .header-project-select { width: 160px; min-width: 120px; }
@@ -588,48 +630,32 @@ defineExpose({ handlePull, handleFetch })
   .header-search-trigger .search-kbd { display: none; }
 }
 
-/* 顶栏紧凑档（P-20261019-7，≤900px）：任务/免打扰/帮助/二维码/布局锁/
-   系统锁收进「更多」下拉（moreActionsOptions 的 compactTopbar 分支），
-   远程三键保留图标档、项目选择器收窄——768px 平板原来溢出 29px */
-@media (max-width: 900px) {
-  .header-task,
-  .header-dnd,
-  .header-help,
-  .header-qr,
-  .header-layout-lock,
-  .header-lock { display: none; }
-  .header-project-select { width: 140px; min-width: 100px; }
+/* 窗口较窄或侧栏占据主区时，低频动作与同步操作仍可从「更多」访问。 */
+.compact :is(.header-task, .header-dnd, .header-help, .header-qr, .header-layout-lock, .header-lock) {
+  display: none;
 }
-
-/* 窄屏顶栏（P-20261019-7，≤700px）：在上档基础上再把远程三键/分支胶囊
-   收进「更多」，只留返回、项目选择、搜索、通知与更多；搜索压成图标，
-   项目选择器吃剩余宽度。overflow: hidden 是兜底——任何未来新增按钮都
-   不会再把文档撑出横向滚动 */
-@media (max-width: 700px) {
-  .ide-header {
-    gap: var(--space-1);
-    padding: 0 var(--space-2);
-    overflow: hidden;
-  }
-  .header-branch,
-  .header-btn-group { display: none; }
-  .header-project-select {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-    max-width: none;
-  }
-  .header-search-trigger {
-    width: 28px;
-    min-width: 28px;
-    max-width: 28px;
-    padding: 0;
-    justify-content: center;
-    border-color: transparent;
-    background: transparent;
-  }
-  .header-search-trigger .search-placeholder,
-  .header-search-trigger .search-kbd { display: none; }
+.compact .header-project-select { width: 140px; min-width: 100px; }
+.compact .header-search-trigger { min-width: 0; }
+.compact .header-branch { max-width: 165px; }
+.minimal {
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+}
+.minimal :is(.header-branch, .header-btn-group, .header-divider, .search-placeholder, .search-kbd) {
+  display: none;
+}
+.minimal .header-project-select {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+.minimal .header-search-trigger {
+  flex: 0 0 var(--hit-target-min, 28px);
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
 }
 
 .notify-wrap { position: relative; display: inline-flex; }

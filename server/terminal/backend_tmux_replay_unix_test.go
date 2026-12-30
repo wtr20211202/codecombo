@@ -125,7 +125,7 @@ func TestAttachReplayRealTmuxAltScreen(t *testing.T) {
 	waitPaneContains(t, spec, "TUI-SEED-ROW8", 15*time.Second)
 	pinVisibleHeight(t, spec, 24)
 
-	seed, err := b.AttachReplay(spec, 2000)
+	seed, err := b.AttachReplay(spec, 2000, 0)
 	if err != nil {
 		t.Fatalf("AttachReplay: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestAttachReplayRealTmuxNormalShell(t *testing.T) {
 	waitPaneContains(t, spec, "SEEDNORM-30", 15*time.Second)
 	pinVisibleHeight(t, spec, 24)
 
-	seed, err := b.AttachReplay(spec, 2000)
+	seed, err := b.AttachReplay(spec, 2000, 0)
 	if err != nil {
 		t.Fatalf("AttachReplay: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestSessionAttachReplayForwardsOnRealTmux(t *testing.T) {
 		t.Fatal("tmux session must be persistent")
 	}
 	time.Sleep(800 * time.Millisecond) // shell 起始
-	seed, err := s.AttachReplay(2000)
+	seed, err := s.AttachReplay(2000, 0)
 	if err != nil {
 		t.Fatalf("Session.AttachReplay: %v", err)
 	}

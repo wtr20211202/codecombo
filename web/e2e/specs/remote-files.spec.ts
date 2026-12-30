@@ -206,6 +206,48 @@ test('路径历史快选：导航两路径 / 历史下拉两条 / 点选直达 /
   await expect(modal.locator('tr').filter({ hasText: 'note.txt' })).toBeVisible({ timeout: 5000 })
 })
 
+// 点栏即编辑（P-20261216-1）：面包屑本身成为编辑入口——末段（当前目录）点击
+// 进编辑态带当前路径预填（原末段点击 cwd=c.path 是 no-op），改路径回车跳转走
+// jumpPath 既有语义；面包屑空白区（target=容器自身，@click.self）同效；
+// 铅笔按钮既有用例（上面的实流/路径历史用例经 button[title="编辑路径直达"] 进入）
+// 不受影响，天然回归
+test('路径栏点栏即编辑：末段面包屑进编辑预填 + 改路径回车跳转', async ({ page }) => {
+  test.skip(!ftpUp, 'testftp 夹具未运行（2131），跳过实流用例')
+  test.setTimeout(60000)
+  await fixedLocale(page)
+  const modal = await openFileManager(page, HOST_NAME)
+  await expect(modal.locator('tr').filter({ hasText: 'docs' })).toBeVisible({ timeout: 5000 })
+
+  // 进入 /docs（经表格行进目录），末段面包屑 = docs
+  await modal.locator('.rfc-name').filter({ hasText: 'docs/' }).click()
+  await expect(modal.locator('tr').filter({ hasText: 'readme.md' })).toBeVisible({ timeout: 5000 })
+
+  // 末段面包屑点击 → 进编辑态且预填当前路径
+  await modal.locator('.rf-crumb').filter({ hasText: 'docs' }).click()
+  const input = modal.locator('.rf-path-input input')
+  await expect(input).toBeVisible()
+  await expect(input).toHaveValue('/docs')
+
+  // 改路径回车跳转（jumpPath 既有语义）
+  await input.fill('/docs/sub')
+  await input.press('Enter')
+  await expect(modal.locator('tr').filter({ hasText: 'note.txt' })).toBeVisible({ timeout: 5000 })
+})
+
+test('路径栏点栏即编辑：面包屑空白区点击进编辑', async ({ page }) => {
+  test.skip(!ftpUp, 'testftp 夹具未运行（2131），跳过实流用例')
+  test.setTimeout(60000)
+  await fixedLocale(page)
+  const modal = await openFileManager(page, HOST_NAME)
+  await expect(modal.locator('tr').first()).toBeVisible({ timeout: 10000 })
+
+  // 空白区点击（target = .rf-crumbs 容器自身的 click）→ @click.self 进编辑态
+  await modal.locator('.rf-crumbs').evaluate((el) => (el as HTMLElement).click())
+  await expect(modal.locator('.rf-path-input input')).toBeVisible()
+  // 预填当前路径（根 /）
+  await expect(modal.locator('.rf-path-input input')).toHaveValue('/')
+})
+
 test('文件管理器实流：批量上传 / 单文件下载 / 目录 zip 归档 / 右键建删目录', async ({ page }) => {
   test.skip(!ftpUp, 'testftp 夹具未运行（2131），跳过实流用例')
   test.setTimeout(90000)

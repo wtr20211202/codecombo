@@ -57,12 +57,16 @@ func assembleBundle(env *stepEnv) (*Bundle, error) {
 		"TLS handshake errors found in packed logs (+journal sample); count scope is the bundle, not the whole host history")
 	add("state/host.json", "", StatusDerived, 0, []byte(renderHostJSON(env.board.host)),
 		"Linux /proc primary (mounts/diskstats/PSI/status/wchan/io/limits/cgroup); command fallbacks use WaitDelay=500ms")
+	add("state/process-top.json", "", StatusDerived, 0, []byte(env.board.processTopJSON),
+		"deep-only: top processes in this cgroup by IO-byte delta / CPU% / RSS over a ~2s two-sample window (P-20261223-8 S3); comm only, never command lines; shallow/CLI/non-Linux write skipped")
 	add("state/host-history.json", "", StatusDerived, 0, []byte(renderHostHistoryJSON()),
 		"10s sampling ring (360 points = 1h), started by the service lifecycle; host CPU%/RSS sampled on ALL platforms (P-20261126-3 S2), /proc host fields on Linux only — offline CLI writes skipped")
 	add("state/goruntime.json", "", StatusDerived, 0, []byte(renderGoRuntimeJSON(opts.Source)),
 		"Go runtime snapshot (MemStats/GC stats/goroutines/OS threads) + 60s trend ring (120 points = 2h): heap/goroutine/GC-pause deltas — CLI form describes the collector process and says so (scope)")
 	add("state/routes.json", "", StatusDerived, 0, []byte(renderRoutesJSON(opts.Now, opts.Source)),
 		"route-level hot-spot aggregation, 24h window in fixed hourly buckets: count/totalMs/maxMs/4xx/5xx per route template; WS connections count only (their duration is the connection lifetime); *api-other*/*static* are the unmatched tracks")
+	add("state/access-summary.json", "", StatusDerived, 0, []byte(env.board.accessSummaryJSON),
+		"access-log percentiles per route template over the packed log days (p50/p95/p99 reservoir-sampled, max/avg exact), >=8s requests, freeze events (fast routes going slow in a 1-minute batch), WS connection jitter, diagnostics-export 409/429 — the cross-restart counterpart of the in-process 24h routes.json")
 	add("state/net.json", "", StatusDerived, 0, []byte(renderNetJSON(env.board.netInfo)),
 		"addresses/MTU/default route/DNS/TCP states+retransmits/per-interface counters; proxy env hosts only (userinfo never packed)")
 	add("state/tls.json", "", StatusDerived, 0, []byte(renderTLSJSON(env.board.tlsDoc)),

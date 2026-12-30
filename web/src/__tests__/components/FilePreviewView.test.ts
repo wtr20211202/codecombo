@@ -6,12 +6,14 @@
 // （标准语法/属性图/表格内图）逐图断言 max-width:100% + height:auto 落计算
 // 样式；灯箱断言真实开关链（点击开/点击关/Esc 关/单例/a 包裹图让位链接语义/
 // 宿主卸载收口）。i18n 走 setup.ts 全局 mock（键直通）。
-import { describe, expect, it, afterEach } from 'vitest'
+import { describe, expect, it, afterEach, vi } from 'vitest'
+import { nextTick } from 'vue'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import FilePreviewView from '../../components/editor/FilePreviewView.vue'
 import { closeMdLightbox, openMdLightbox } from '../../utils/mdLightbox'
+import { useInstanceStore } from '../../stores/instance'
 import type { OpenFile } from '../../composables/useOpenFiles'
 
 // md-preview.css 不走 ?raw import——vitest css:false 会把 CSS 模块（含 ?raw）
@@ -158,5 +160,107 @@ describe('FilePreviewView md 图片灯箱交互（P-20261120-3）', () => {
     expect(document.querySelector('.md-lightbox')).not.toBeNull()
     w.unmount()
     expect(document.querySelector('.md-lightbox')).toBeNull()
+  })
+})
+
+// ── docx 载荷媒体基座代入（P-20261213-2）：服务端载荷以 MediaBaseToken 占位
+// （镜像 server/filepreview/mediabase.go），FilePreviewView 在 v-html 渲染前
+// 按 instanceApiBase() 全量代入；csv/sheet 载荷不含 token 原样赋值 ──
+describe('FilePreviewView 载荷基座代入（P-20261213-2）', () => {
+  const TOKEN = '__filepreview_media_base__'
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function payloadFile(pvKind: string): OpenFile {
+    return { path: 'docs/report.docx', name: 'report.docx', content: '', pvKind } as OpenFile
+  }
+
+  it('docx 载荷经 token 代入后再进 v-html（img src 落本机 /api 基座）', async () => {
+    const payload =
+      `<p>标题</p><img src="${TOKEN}/projects/p1/file/media?path=docs%2Freport.docx&amp;m=word%2Fmedia%2Fphoto.png">` +
+      `<a href="${TOKEN}/projects/p1/file/embed?path=docs%2Freport.docx&amp;e=word%2Fembeddings%2Fx.html&amp;ui=1">预览</a>`
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { html: payload } }) })))
+    const w = mountPreview(payloadFile('docx'))
+    mounted.push(w)
+    await flushPromises()
+    const box = w.element.querySelector('[data-testid="fpv-payload"]')
+    expect(box).not.toBeNull()
+    const img = box!.querySelector('img')
+    expect(img?.getAttribute('src')).toBe(
+      '/api/projects/p1/file/media?path=docs%2Freport.docx&m=word%2Fmedia%2Fphoto.png',
+    )
+    expect(box!.innerHTML).not.toContain(TOKEN)
+  })
+
+  it('csv 载荷原样进 v-html（替换分支不触发）', async () => {
+    const payload = '<table><tr><td>alice</td></tr></table>'
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: { html: payload } }) })))
+    const w = mountPreview(payloadFile('csv'))
+    mounted.push(w)
+    await flushPromises()
+    expect(w.element.querySelector('[data-testid="fpv-payload"]')?.innerHTML).toContain('<td>alice</td>')
+  })
+})
+
+// ── 实例切换重置（P-20261213-1）──
+// payload 载荷 = 在途裸 fetch（不经 axios 的 cancelAllRequests）+ 已渲染画面，
+// 属「内存实时态」——实例切换瞬间 abort + 清零（与 WS/axios 切换处置同款），
+// 切换窗口内不再以旧项目 id 重取；持久化布局不经本组件不受影响（切回重进
+// 项目时标签页/预览态照常由布局恢复重建）。
+describe('FilePreviewView 实例切换重置（P-20261213-1）', () => {
+  function csvFile(): OpenFile {
+    return { path: 'docs/f.csv', name: 'f.csv', content: 'a,b\n1,2', pvKind: 'csv' } as OpenFile
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('切换实例瞬间：在途载荷 abort，且不再以旧项目 id 重取', async () => {
+    const calls: { url: string; signal: AbortSignal }[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), signal: init?.signal as AbortSignal })
+      // 永挂起 = 在途形态；abort 断言落在 signal 上（真实 abort 会拒绝，语义相同）
+      return new Promise<Response>(() => {})
+    }))
+    const w = mount(FilePreviewView, { props: { file: csvFile(), projectId: 'proj-old', lang: 'zh' } })
+    mounted.push(w)
+    await flushPromises()
+    expect(calls.length).toBe(1)
+    expect(calls[0].url).toContain('/api/projects/proj-old/file/preview')
+    expect(w.find('.fpv-loading').exists()).toBe(true)
+
+    // 实例切换（App.vue:62 key 重挂前的切换窗口；组件级对位 App.vue:273 resetForInstance）
+    useInstanceStore().currentInstanceId = 'inst-b'
+    await nextTick()
+    // 不以旧项目 id 重取：请求数不增
+    expect(calls.length).toBe(1)
+    // 在途请求已 abort（裸 fetch 不经 cancelAllRequests 的缺口就此闭合）
+    expect(calls[0].signal.aborted).toBe(true)
+    // 实时态已重置：回 idle（loading 占位在，无 payload 画面）
+    expect(w.find('.fpv-loading').exists()).toBe(true)
+    expect(w.find('[data-testid="fpv-payload"]').exists()).toBe(false)
+    expect(w.find('[data-testid="fpv-error"]').exists()).toBe(false)
+  })
+
+  it('已渲染 payload 画面随实例切换清零（响应已到仍重置）', async () => {
+    let resolveFetch!: (v: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((r) => { resolveFetch = r })))
+    const w = mount(FilePreviewView, { props: { file: csvFile(), projectId: 'proj-old', lang: 'zh' } })
+    mounted.push(w)
+    await flushPromises()
+    resolveFetch(new Response(JSON.stringify({ data: { html: '<p>payload</p>' } }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    await flushPromises()
+    expect(w.find('[data-testid="fpv-payload"]').exists()).toBe(true)
+    expect(w.find('[data-testid="fpv-payload"]').text()).toContain('payload')
+
+    useInstanceStore().currentInstanceId = 'inst-b'
+    await nextTick()
+    // 已渲染画面清零（内存实时态），错误卡不出现（重置非失败）
+    expect(w.find('[data-testid="fpv-payload"]').exists()).toBe(false)
+    expect(w.find('.fpv-loading').exists()).toBe(true)
+    expect(w.find('[data-testid="fpv-error"]').exists()).toBe(false)
   })
 })

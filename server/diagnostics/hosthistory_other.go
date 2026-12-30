@@ -13,10 +13,16 @@ func sampleHostPoint(now time.Time) (HostHistoryPoint, bool) {
 }
 
 // hostHistorySkippedFields 非 Linux：/proc-only 宿主字段整组缺席（进程字段可用，
-// 不在清单内——缺席语义=「这个字段这个平台没有」）
+// 不在清单内——缺席语义=「这个字段这个平台没有」）。S1a 新增的吞吐/延迟/
+// 忙占比/PSI 长窗/cgroup 节流同属 /proc-only，一并如实列出
 func hostHistorySkippedFields() []string {
 	return []string{
 		"loadAvg1", "pressureCpuAvg10", "pressureMemAvg10", "pressureIoAvg10",
+		"pressureCpuAvg60", "pressureMemAvg60", "pressureIoAvg60",
+		"pressureCpuAvg300", "pressureMemAvg300", "pressureIoAvg300",
 		"diskReadBytesDelta", "diskWriteBytesDelta",
+		"diskReadMBps", "diskWriteMBps",
+		"diskReadLatencyMs", "diskWriteLatencyMs", "diskUtilPct",
+		"cgroupThrottledEventsDelta", "cgroupThrottledUSecDelta",
 	}
 }

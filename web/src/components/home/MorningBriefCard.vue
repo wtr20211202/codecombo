@@ -206,19 +206,17 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 视觉对齐 LocaleSuggestBar 细横条形态：中性面板底 + accent 蓝点，是友好
-   提醒面（非安全警示）不抢首屏注意力；出现在 .home-header 与 .home-content
-   之间随 flex 自然排布，按行堆叠 */
+/* 与项目清单一起滚动，避免多条待办占满矮屏。 */
 .brief-card {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 6px 28px;
+  padding: var(--space-3) max(var(--home-inset), (100% - var(--home-width)) / 2 + var(--home-inset));
   font-size: var(--fs-small);
   color: var(--text-secondary);
-  background: var(--bg-surface);
+  background: var(--bg-primary);
   border-bottom: 1px solid var(--border-default);
-  gap: 2px;
+  gap: var(--space-1);
 }
 
 .brief-head {
@@ -232,7 +230,7 @@ onMounted(() => {
 }
 
 .brief-title {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-primary);
 }
 
@@ -306,7 +304,7 @@ onMounted(() => {
   font: inherit;
   color: var(--accent-blue);
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 .brief-action:hover {
   background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
@@ -331,6 +329,13 @@ onMounted(() => {
 }
 .brief-mute:hover {
   opacity: 1;
+}
+
+@media (max-width: 520px) {
+  .brief-row { flex-wrap: wrap; gap: var(--space-1); }
+  .brief-text { white-space: normal; }
+  .brief-action, .brief-mute { min-height: var(--hit-target-min); }
+  .brief-link { max-width: 55%; }
 }
 
 /* 出现/消失淡入淡出（LocaleSuggestBar 同节奏） */

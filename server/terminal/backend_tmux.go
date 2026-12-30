@@ -250,10 +250,12 @@ func capturePaneFor(spec SessionSpec, maxLines int, historyOnly bool) ([]byte, e
 // display-message 单命令取齐，历史区/可视屏经 capture-pane 分取，按
 // ComposeAttachSeed 形态合成标准 VT 字节——语义对齐产品内 attach 重连链
 // （CaptureHistory + RedrawClient），修复直播访客首屏「楼梯错位」。
+// historyBudget = 历史区字节预算（P-20261216-2 S3，0=不裁）：超预算在合成前
+// 裁历史区（自头部按行边界），可视屏与光标结构不受伤。
 // 任一取数面失败即整体报错（调用方回落空种子=现状不劣化，重连重播种自愈）。
 // display-message 与 capture-pane 两次 exec 之间的竞窗（种子时刻与 tap 注册
 // 时刻画面可能相差一帧）与既有 capture→tap 注册窗口同类，MVP 可接受
-func (b *tmuxBackend) AttachReplay(spec SessionSpec, maxLines int) ([]byte, error) {
+func (b *tmuxBackend) AttachReplay(spec SessionSpec, maxLines, historyBudget int) ([]byte, error) {
 	if spec.TmuxName == "" {
 		return nil, ErrAttachReplayUnsupported
 	}
@@ -270,7 +272,7 @@ func (b *tmuxBackend) AttachReplay(spec SessionSpec, maxLines int) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	return ComposeAttachSeed(history, maxLines, visible, altOn, cx, cy), nil
+	return ComposeAttachSeed(history, maxLines, visible, altOn, cx, cy, historyBudget), nil
 }
 
 // paneAttachState 备屏态与光标位单命令取齐：display-message -p 输出

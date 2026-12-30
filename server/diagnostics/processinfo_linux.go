@@ -5,6 +5,8 @@ package diagnostics
 import (
 	"strconv"
 	"strings"
+
+	"codecombo/server/sysinfo"
 )
 
 // Linux 进程自观测（P-20261126-3 S2）：/proc 主路径零子进程零特权。
@@ -39,27 +41,14 @@ func processCPUSecondsTotal() (float64, bool) {
 	return (utime + stime) / linuxClockTicks, true
 }
 
-// processRSSBytes /proc/self/status 的 VmRSS（KB）
+// processRSSBytes /proc/self/status 的 VmRSS（KB）。委托 sysinfo.ProcessMemory
+// （P-20261212-1 单一出处收敛：健康端点 RSS 与诊断趋势环同解析器）
 func processRSSBytes() (float64, bool) {
-	text, err := readFileBounded("/proc/self/status")
+	pm, err := sysinfo.ProcessMemory()
 	if err != nil {
 		return 0, false
 	}
-	for _, line := range strings.Split(text, "\n") {
-		if !strings.HasPrefix(line, "VmRSS:") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0, false
-		}
-		kb, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil {
-			return 0, false
-		}
-		return kb * 1024, true
-	}
-	return 0, false
+	return float64(pm.RSS), true
 }
 
 // linuxThreadCount /proc/self/status 的 Threads

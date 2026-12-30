@@ -35,6 +35,39 @@ function tailBody(date: string, lines: string[]) {
   }
 }
 
+/**
+ * 导出状态端点 mock（P-20261223-2 S4）：前端导出流程先查状态排队（running/
+ * 冷却等待），触发直链后轮询 lastRun 判本次结局——判据是「lastRun.startedAt
+ * 相对触发前快照变化」（无时钟假设）。夹具让每次查询返回自增 startedAt 的
+ * 已完结态：排队判定恒立即放行（闸空闲），结局轮询一跳即中（触发后的查询
+ * startedAt 必然不同）。必须在 export* 通配路由**之后**注册——Playwright
+ * 后注册者先命中，否则 /export/status 会被 export* 夹具误接成体量预览。
+ */
+function mockExportStatus(page: Page): { calls: number } {
+  const state = { calls: 0 }
+  void page.route('**/api/system/diagnostics/export/status', (route) => {
+    state.calls++
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: {
+          running: false,
+          elapsedMs: 0,
+          cooldownRemainingMs: 0,
+          lastRun: {
+            startedAt: new Date(Date.UTC(2026, 11, 24, 9, 0, state.calls)).toISOString(),
+            durationMs: 9000,
+            bytes: 2048,
+            entries: 9,
+          },
+        },
+      }),
+    })
+  })
+  return state
+}
+
 /** 打开设置·系统监控分区（monitor-trend 同入口），等待服务日志分区挂载 */
 async function openServerLogs(page: Page) {
   await fixedLocale(page)
@@ -191,8 +224,10 @@ test.describe('服务日志 UI 链路（mock 夹具）', () => {
  *      （server/diagnostics + server/api/system/diagnostics_test.go）。
  *   2. UI 链路（网络层 mock，确定性夹具）：点按钮 → 先带 probe=1 取体量 →
  *      恒先自动 POST 一份最新浏览器快照（P-20261127-1：点一次 B 拿全两面
- *      证据；不再读「点过 A 没有」的前端 5min 窗口）→ 再触发同源直链下载
- *      （不经 blob）→ 体量提示就地可见。
+ *      证据；不再读「点过 A 没有」的前端 5min 窗口）→ 先查导出状态排队
+ *      （P-20261223-2：running/冷却等待，闸空闲即放行）→ 触发同源直链下载
+ *      （不经 blob）→ 轮询 lastRun 如实提示成败（「已生成」带字节/用时）→
+ *      体量提示就地可见。
  */
 const PROBE_FIXTURE = {
   generatedAt: '2026-10-24T09:00:00Z',
@@ -273,6 +308,9 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
       probeCalls.push(url.search)
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: PROBE_FIXTURE }) })
     })
+    // 导出状态面（P-20261223-2）：先查状态排队 → 直链 → 轮询 lastRun 结局；
+    // 在 export* 之后注册防 /export/status 被上面的通配误接
+    const status = mockExportStatus(page)
     // 浏览器快照上传（P-20261127-1）：点 B 恒先自动 POST，成功才带 clientReport=1
     await page.route('**/api/system/diagnostics/client-report', (route) => {
       postBodies.push(route.request().postDataJSON() as Record<string, unknown>)
@@ -324,6 +362,12 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
     // 体量提示就地可见（文件数来自 probe 响应）
     await expect(section.locator('[data-testid="svclog-diag-size"]')).toContainText('3 个文件')
 
+    // 状态面契约（P-20261223-2 S4）：一次导出点击 = 状态查询×2（排队判定 +
+    // 触发后结局轮询一跳即中）；成功提示按 lastRun 结局如实出现（「已生成」
+    // 不承诺「已保存」——浏览器侧落盘成败只看下载栏）
+    await expect.poll(() => status.calls, { timeout: 10_000 }).toBe(2)
+    await expect(page.locator('.n-message').filter({ hasText: '诊断包已生成' })).toBeVisible({ timeout: 10_000 })
+
     // 深度诊断复选框（P-20261124-1）：勾选后 probe 与直链都带 deep——
     // 前端只做参数透传，30s 预算/深探针语义由 Go 单测覆盖。
     // 形态差异是既有传输层决定的：probe 走 axios 的 params（布尔序列化成
@@ -347,6 +391,8 @@ test.describe('诊断包导出 UI 链路（mock 夹具）', () => {
     expect(deepClicks[1].href).toContain('deep=1')
     expect(deepClicks[1].href).toContain('clientReport=1')
     expect(deepClicks[1].href).toContain('terminalEvents=1')
+    // 第二次点击同样状态查询×2（排队判定 + 结局轮询）
+    await expect.poll(() => status.calls, { timeout: 10_000 }).toBe(4)
   })
 })
 
@@ -417,6 +463,9 @@ test.describe('自动快照状态行与附带参数（P-20261127-6）', () => {
         return orig.call(this)
       }
     })
+    // 导出状态面 mock（P-20261223-2 S4）：排队判定/结局轮询不再打真实例，
+    // 直链触发在状态判定放行后立即落账
+    mockExportStatus(page)
     const section = await openServerLogs(page)
     await section.locator('[data-testid="svclog-diag"]').click()
     await expect.poll(async () => page.evaluate(() =>
@@ -452,6 +501,9 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tailBody('2026-10-24', TAIL_LINES)) }))
     await page.route('**/api/system/diagnostics/export*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: PROBE_FIXTURE }) }))
+    // 导出状态面（P-20261223-2 S4）：先查状态排队 → 直链 → 轮询 lastRun 结局；
+    // 在 export* 之后注册防 /export/status 被上面的通配误接
+    mockExportStatus(page)
     // 直链在 DOM 层截获（不真实下载几十 MB 的包，与上方导出测试同一契约锚）
     await page.addInitScript(() => {
       const w = window as unknown as { __diagClicks?: { href: string; download: string }[] }
@@ -555,6 +607,9 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tailBody('2026-10-24', TAIL_LINES)) }))
     await page.route('**/api/system/diagnostics/export*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: PROBE_FIXTURE }) }))
+    // 导出状态面（P-20261223-2 S4）：先查状态排队 → 直链 → 轮询 lastRun 结局；
+    // 在 export* 之后注册防 /export/status 被上面的通配误接
+    mockExportStatus(page)
     await page.addInitScript(() => {
       const w = window as unknown as { __diagClicks?: { href: string }[] }
       w.__diagClicks = []
@@ -607,6 +662,9 @@ test.describe('浏览器诊断导出 UI（真实例页面 + 本地 Blob 下载 +
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(tailBody('2026-10-24', TAIL_LINES)) }))
     await page.route('**/api/system/diagnostics/export*', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: PROBE_FIXTURE }) }))
+    // 导出状态面（P-20261223-2 S4）：先查状态排队 → 直链 → 轮询 lastRun 结局；
+    // 在 export* 之后注册防 /export/status 被上面的通配误接
+    mockExportStatus(page)
     await page.addInitScript(() => {
       const w = window as unknown as { __diagClicks?: { href: string }[] }
       w.__diagClicks = []

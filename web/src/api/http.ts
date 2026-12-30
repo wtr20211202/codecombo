@@ -17,11 +17,27 @@ import { openSettingsTab } from '@/utils/openSettings'
 import { shouldShowToast } from '@/utils/toastDedupe'
 import { applyLockRejection, getUnlockToken } from '@/stores/lock'
 import { diagErrorClassOf, newClientRequestId } from '@/utils/diagSanitize'
+import { getInstanceDisplayName } from '@/utils/instanceStatus'
 import i18n from '@/i18n'
 
-// 不走代理的路径前缀（始终发往本机后端）。/system/network 是二维码接力
-// 选址的本机网卡清单（P-20261019-10）——代理到远端实例会返回错误机器的地址
-export const LOCAL_PREFIXES = ['/instances', '/tokens', '/settings', '/browse', '/clone', '/ui-state', '/system/network']
+// 不走代理的路径前缀（始终发往本机后端）。三类语义（P-20261213-1 收口）：
+//   1) 管理面固定本机——/instances /tokens（实例注册表与令牌是每机独立的管理
+//      视图，CLAUDE.md「每机独立实例库」）；/settings（主设置包固定本机：终端
+//      主题/界面密度/用户偏好从它读并直接应用界面，跨机配置走迁移通道）。
+//   2) 设计内例外固定本机——/ui-state（界面状态跟随浏览器会话）；/system/network
+//      （二维码接力选址的本机网卡清单 P-20261019-10，代理到远端会返回错误机器
+//      的地址）。同类例外不经本清单：ops 设备效应的下载直链与 ops 实时通道、
+//      端口预览 /preview（落点语义本位，见 directDownload.projectFileDownloadUrl）。
+//   3) 实例数据面跟随当前实例（不在本清单，经下方拦截器改写 /proxy/<id>/api）：
+//      /browse /clone 已解除本机固定（P-20261213-1，覆盖 GET /browse、POST /clone、
+//      POST /clone/branches、POST /clone/:taskId/cancel 四条请求），与 /sshkeys
+//      /credentials 同源——远程上下文下目录浏览列当前实例所在机器的盘、克隆落
+//      当前实例磁盘。
+// URL 构造纪律：任何绕过 axios 的直拼 URL（keepalive fetch / WebSocket / 直链）
+// 不得裸写 /api 与 /ws 前缀——一律经 instanceApiBase()（utils/directDownload）与
+// domains 的 *WsUrl 构造器（getTerminalWsUrl / getNotificationWsUrl /
+// getDeployWSUrl / getCloneWSUrl），否则远程上下文打到本机。
+export const LOCAL_PREFIXES = ['/instances', '/tokens', '/settings', '/ui-state', '/system/network']
 
 // 模块级引用：由 App.vue 在 Naive UI provider 内注入
 let _message: MessageApiInjection | null = null
@@ -52,6 +68,18 @@ export function setInstanceContext(id: string | null, isRemote: boolean) {
 
 export function getCurrentInstanceContext() {
   return { instanceId: _currentInstanceId, isRemote: _isRemoteInstance }
+}
+
+// 上下文 URL 助手（P-20261212-1）：裸 fetch 的 API 面经此拼路径——本机拼
+// /api/<path>，远程上下文拼 /proxy/<id>/api/<path>（与 axios 请求拦截器的
+// 改写同语义、与 utils/directDownload.ts 的 instanceApiBase 同款分派）。
+// 动机：系统监控面板此前以裸 fetch('/api/health') 恒打本机，切到远程实例后
+// 面板内两路数据（探针 vs 鉴权 resources）本机/对端静默串台；改走本助手后
+// 两路都随当前实例。仅限 GET 类只读面——写语义仍走 axios（TokenAuth/CSRF
+// 中间件语义集中在拦截器一侧）
+export function apiUrl(path: string): string {
+  const { instanceId, isRemote } = getCurrentInstanceContext()
+  return isRemote && instanceId ? `/proxy/${instanceId}/api${path}` : `/api${path}`
 }
 
 const api = axios.create({
@@ -317,9 +345,52 @@ export const ERROR_CODE_I18N: Record<string, string> = {
   'notes.global_limit': 'errors.known.notesGlobalLimit',
 }
 
+// 远程实例上下文的本地保存提示（P-20261218-1）：主设置包（/settings 族）写请求
+// 经 LOCAL_PREFIXES 恒发本机后端、不被远程代理改写（上方请求拦截器的不变式）
+// ——远程上下文里改通用/安全/审批规则/敏感词/远程接入/终端/更新等设置，保存成功
+// 却对当前远程实例不生效。在保存成功这一刻补一条明确说明，把「改了却不生效」的
+// 静默失效变成关键时刻的反馈。触发面=全部 /settings 非静默写（设置弹窗、版本面板
+// 更新设置、终端主题/界面密度、审批规则、dsh 一键置位等所有调用点）。提示面只收
+// /settings：令牌增删是增删语义配不上「已保存」，且令牌本就不随包迁移（需重签），
+// 「需要同步请用迁移」对它是错误指引。文案只断言已核实事实（不写「所有设置」——
+// Git/远程主机/部署/迁移等分区本就作用于当前实例）。silent 排除：后台同步/用户
+// 偏好回写/tmux 鼠标接管/自定义智能体增删改均以 silent:true 调用，非用户主动
+// 保存时刻。
+// 硬红线：整段包 try/catch——提示是纯附带信息，任何一步抛错都不得把成功响应
+// 变成 rejection（同上方诊断元数据「绝不因诊断元数据让请求本身失败」先例）。
+const LOCAL_SAVE_HINT_METHODS = new Set(['post', 'put', 'patch', 'delete'])
+function maybeNotifyLocalSaveHint(response: AxiosResponse): void {
+  try {
+    const config = response.config
+    if (!config) return
+    if (!LOCAL_SAVE_HINT_METHODS.has((config.method ?? 'get').toLowerCase())) return
+    if (!(config.url ?? '').startsWith('/settings')) return
+    if (config.silent) return
+    const ctx = getCurrentInstanceContext()
+    if (!ctx.isRemote) return
+    // 同文案 5s 窗口去重：终端主题/界面密度等切换类保存可能连续触发，防叠层
+    if (!shouldShowToast('local-save-hint')) return
+    // store 取用走惰性 import()：http.ts 被 stores/instance.ts 经 api/client 静态
+    // 引用，此处静态导入该 store 即成环（import-x/no-cycle error）。显示名取不到
+    // 时退回 instanceId（远程上下文下即当前远程实例）
+    void import('@/stores/instance')
+      .then(({ useInstanceStore }) => {
+        // 动态加载后的取值/文案任一步失败只丢提示，不改成功语义
+        try {
+          const instance = getInstanceDisplayName(useInstanceStore().currentInstance) || ctx.instanceId || ''
+          _message?.info(i18n.global.t('settings.savedToLocalHint', { instance }))
+        } catch { /* 提示失败不影响成功响应 */ }
+      })
+      .catch(() => { /* 模块加载失败同样静默，不影响成功响应 */ })
+  } catch { /* 提示链路任何异常都不得改写成功响应的兑现值 */ }
+}
+
 // 响应拦截器：分类 + 写 Console + 弹友好提示（除非 silent）+ 抛 AppError
 api.interceptors.response.use(
-  (response) => response.data,
+  (response) => {
+    maybeNotifyLocalSaveHint(response)
+    return response.data
+  },
   (error) => {
     // 请求被主动取消（实例切换/路由变更）—— 不算错误，跳过分类、不写 Console、不弹提示
     if (error.code === 'ERR_CANCELED') {
@@ -360,9 +431,21 @@ api.interceptors.response.use(
     const timedOut = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
     const durationMs = requestElapsedMs(error.config)
 
-    // rawMessage：优先后端原文，无 response 时用 i18n 兜底
+    // 超时与断连分文案（P-20261223-5 S4）：ECONNABORTED/ETIMEDOUT 是客户端侧
+    // 超时（axios 在 config.timeout 上限主动放弃 / 浏览器连接层超时）——服务
+    // 多半活着只是慢，「请检查服务是否启动」会把人引向错误方向，改说「超过 N
+    // 秒未返回，服务可能正忙」（秒数取 error.config.timeout，为 0 或缺省时用
+    // 无秒数措辞）；真断连（Network Error/离线）维持 errors.network。前提已核
+    //（axios ^1.17）：主动取消是 ERR_CANCELED 且在上方单独处理，实例切换的
+    // 全量取消不会误入本分支；errorClass/timedOut 诊断分类不动
+    const timeoutSeconds = typeof error.config?.timeout === 'number' && error.config.timeout > 0
+      ? Math.round(error.config.timeout / 1000)
+      : 0
+    const timeoutText = timeoutSeconds > 0
+      ? i18n.global.t('errors.timeout', { sec: timeoutSeconds })
+      : i18n.global.t('errors.timeoutNoSec')
     const rawMessage = backendError
-      ?? (error.code === 'ECONNABORTED' ? i18n.global.t('errors.network')
+      ?? (timedOut ? timeoutText
         : error.message === 'Network Error' ? i18n.global.t('errors.network')
         : error.message)
 
@@ -559,7 +642,9 @@ api.interceptors.response.use(
         ? i18n.global.t(codeErrorKey)
         : knownErrorKey
           ? i18n.global.t(knownErrorKey, knownErrorParams ?? {})
-          : i18n.global.t(`errors.${category}`)
+          : timedOut
+            ? timeoutText
+            : i18n.global.t(`errors.${category}`)
 
     // git 失败恢复 hint（P-20261005-194）：服务端分类器（server/git/failhint.go）
     // 随 gitops 错误响应返回结构化 hint {kind, detail?}，与错误码正交。命中可行动

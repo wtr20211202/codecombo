@@ -26,6 +26,7 @@ import {
   type SharePasteUploadDetail,
 } from '../utils/opsEvents'
 import { buildRemoteEditorPath } from '../utils/remoteEditorPath'
+import { createLayoutFileFilter } from './useLayoutFileFilter'
 import { activateRailPanel, railPanelCount } from '../panels/registry'
 import { toggleablePanelIds } from '../panels/registry'
 import { openSettingsTab } from '../utils/openSettings'
@@ -715,8 +716,16 @@ export function useLayoutShell() {
   })
 
   // 引导恢复（uiState 布局/实例/项目维度恢复 + 锁定联动 + 通知跳转）抽至 useLayoutBootstrap
+  const layoutFileFilter = createLayoutFileFilter({
+    currentProjectId: () => projectStore.currentProjectId,
+    currentProject: () => projectStore.currentProject,
+  })
   const bootstrapApi = useLayoutBootstrap({
-    getInstanceState: () => uiStateStore.getInstanceState(),
+    // 启动首读必须走建基线那条（loadState 链）：P-20261225-1 读写分家后
+    // getInstanceState 只读化（读取不再改写基线），建基线唯一载体是
+    // loadInstanceState——接错成 getInstanceState 会让关页 diff 把整套初始值
+    // 当变更整包发出（回滚他页修改）
+    getInstanceState: () => uiStateStore.loadInstanceState(),
     showRemoteConsole,
     sidePanelWidth,
     bottomPanelHeight,
@@ -767,6 +776,12 @@ export function useLayoutShell() {
     fetchAllAheadBehind,
     fetchBuildInfo,
     fetchStatus: (id: string) => changesStore.fetchStatus(id),
+    // 布局恢复存在性核实 + 剔除落盘（P-20261213-1 定向修复）：核实收口
+    // useLayoutFileFilter（恒 200 批量端点，已删路径打开前剔除——逐路径盲开的
+    // file-policy/file 404 由此前置消除）；落盘收口 uiStateStore
+    // .saveEditorPrunedLayout（editor 键级补丁只动剔除面，其余布局零触碰）
+    filterExistingFiles: layoutFileFilter,
+    persistPrunedEditorLayout: (patch) => uiStateStore.saveEditorPrunedLayout(patch),
     openFileByPath,
     openFilesCount: () => openFiles.value.length,
     setActiveFileIndex: (i: number) => { activeFileIndex.value = i },
@@ -1123,8 +1138,8 @@ export function useLayoutShell() {
     // BottomPanel
     bottomPanelRef, bottomTab, showBottomPanel, bottomPanelHeight, bottomPanelMaximized,
     bottomPanelEditorMaximized, currentAheadBehind, startBottomResize,
-    // StatusBar
-    remoteLoading, buildInfo, onSync, copyRemoteUrl,
+    // StatusBar（fetchBuildInfo=占位徽标点击的立即重试出口，P-20261208-2 retryVersion 接线）
+    remoteLoading, buildInfo, onSync, copyRemoteUrl, fetchBuildInfo,
     // GlobalOverlays
     showCommandPalette, showQuickOpen, showProjectSearch, projectSearchSeed, projectSearchGlobSeed, showOutline,
     showBookmarkList, showTerminalHistorySearch, showTerminalOutputSearch, showTerminalPorts, showSelfCheck,

@@ -116,8 +116,10 @@ describe('矩阵文档 ↔ 注册表（文档行=注册表行，doc-paths 同款
 
 describe('store 专用读写器族 ↔ 注册表（writerFn/readerFn 双向集合对账）', () => {
   // collect 机制函数（非 per-namespace 专用读写器）：auto-save/beforeunload/基线对齐/
-  // 通用读取器。resetLayoutState 不以 save/get 前缀暴露，由 layout 行 writerNs 门禁钉。
-  const MACHINERY = new Set(['saveCurrentState', 'forceSaveCurrentState', 'alignBaseline', 'loadState', 'getInstanceState'])
+  // 通用读取器（loadInstanceState=启动建基线首读，P-20261225-1 读写分家新拆——
+  // getInstanceState 只读化后建基线唯一载体）。resetLayoutState 不以 save/get
+  // 前缀暴露，由 layout 行 writerNs 门禁钉。
+  const MACHINERY = new Set(['saveCurrentState', 'forceSaveCurrentState', 'alignBaseline', 'loadState', 'loadInstanceState', 'getInstanceState'])
 
   function storeFunctionNames(): string[] {
     setActivePinia(createPinia())

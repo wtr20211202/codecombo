@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { deployApi, type DeployTask, type DeployerInstance } from '../api/client'
+import { deployApi, getDeployWSUrl, type DeployTask, type DeployerInstance } from '../api/client'
 import { getUnlockToken } from './lock'
 import { recordWsLifecycle } from '../utils/wsLifecycle'
 
@@ -119,11 +119,13 @@ export const useDeployTaskStore = defineStore('deployTask', () => {
       wsConnection.value = null
       old.close()
     }
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
     // 内存令牌缺省（刷新后会话在 HttpOnly cookie）时握手不带子协议，
     // 由浏览器自动携带的同源 cookie 兜底（P-20261019-2）
     const unlockToken = getUnlockToken() || ''
-    const url = `${proto}//${location.host}/ws/deploy/${taskId}`
+    // URL 构造收口 domains/deploy.getDeployWSUrl（P-20261213-1）：随当前实例——
+    // 远程上下文发起的部署走 /ws/proxy/<id> 转发，进度条不再与 REST 落点脱节；
+    // 断线重连（scheduleWsReconnect→connect）按重连时刻的当前实例重拼
+    const url = getDeployWSUrl(taskId)
     const ws = new WebSocket(url, unlockToken ? [unlockToken] : undefined)
     wsConnection.value = ws
     wsOpenedAt = 0

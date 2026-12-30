@@ -47,6 +47,21 @@ describe('mergeNoteLists（侧栏清单 diff 守卫）', () => {
     expect(mergeNoteLists([a], [meta('a', { tags: ['y', 'x'] })])[0]).not.toBe(a)
   })
 
+  it('untitledSeq 比对（P-20261210-1）：他端重分配/释号后本端重拉换新对象（同 seq 复用身份）', () => {
+    const a = meta('a', { untitledSeq: 2 })
+    const b = meta('b') // 双侧均无字段同态（缺省 ↔ 缺省）
+    // 同 seq（含双侧缺省）→ 身份复用
+    expect(mergeNoteLists([a, b], [meta('a', { untitledSeq: 2 }), meta('b')])[0]).toBe(a)
+    expect(mergeNoteLists([a, b], [meta('a', { untitledSeq: 2 }), meta('b')])[1]).toBe(b)
+    // seq 变更（他端清空标题重分配 / 硬清回收站释号后回填）→ 换新对象携新号
+    expect(mergeNoteLists([a], [meta('a', { untitledSeq: 5 })])[0]).not.toBe(a)
+    expect(mergeNoteLists([a], [meta('a', { untitledSeq: 5 })])[0]?.untitledSeq).toBe(5)
+    // 命名释放（seq 消失）→ 换新对象不带号
+    const released = mergeNoteLists([a], [meta('a')])[0]
+    expect(released).not.toBe(a)
+    expect(released?.untitledSeq).toBeUndefined()
+  })
+
   it('空边界：prev 空 = 全新直通；next 空 = 全部落出', () => {
     expect(mergeNoteLists([], [meta('a')])).toEqual([meta('a')])
     expect(mergeNoteLists([meta('a')], [])).toEqual([])

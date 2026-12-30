@@ -3,6 +3,7 @@
 // 从 EditorArea 抽出——EditorArea 负责双组布局/分隔条/活跃组切换，本组件
 // 只渲染一组，组间状态互不感知；「点任意区域激活本组」由根节点 mousedown 上抛
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, shallowRef } from 'vue'
+import { focusSiblingTab, onTabsWheel } from '@/utils/workspaceScroll'
 import { NIcon, NDropdown } from 'naive-ui'
 import {
   PinOutline, ChevronDownOutline,
@@ -713,24 +714,10 @@ function checkTabOverflow() {
   isTabOverflow.value = el.scrollWidth - el.clientWidth > 4
 }
 
-// ── 标签栏滚轮横向滚动（P-20261002-99）────────────────────────
-// 溢出容器的体验补齐：纵向滚轮（deltaY）悬停本标签栏时转 scrollLeft
-// 步进（自然方向映射：下滚=右移）；Shift+wheel / 触控板横向产生的
-// deltaX 走浏览器原生横向滚动，不拦截。preventDefault 只在「悬停本
-// 标签栏且该方向仍有可滚余地」时生效——未溢出/已滚到边放行给页面，
-// 避免滚动陷阱（元素级 wheel 监听非 passive，preventDefault 有效）
-function onTabsWheel(e: WheelEvent) {
-  if (e.deltaX !== 0) return
-  const el = editorTabsRef.value
-  if (!el) return
-  const maxLeft = el.scrollWidth - el.clientWidth
-  if (maxLeft <= 0) return
-  if ((e.deltaY < 0 && el.scrollLeft <= 0) || (e.deltaY > 0 && el.scrollLeft >= maxLeft)) return
-  e.preventDefault()
-  // deltaMode 归一为像素（Firefox 行模式 ~20px/行、页模式按整宽），否则步进过碎
-  const px = e.deltaMode === 1 ? e.deltaY * 20 : e.deltaMode === 2 ? e.deltaY * el.clientWidth : e.deltaY
-  el.scrollLeft += px
+function revealActiveTab() {
+  editorTabsRef.value?.children[props.activeIndex]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
+watch([editorTabsRef, () => props.activeIndex, () => currentFile.value?.path], revealActiveTab, { flush: 'post' })
 
 const tabOverflowOptions = computed(() =>
   props.files.map((f, idx) => ({
@@ -744,10 +731,7 @@ function onTabOverflowSelect(key: string) {
   const idx = Number(key)
   if (Number.isNaN(idx)) return
   emit('switchFile', idx)
-  nextTick(() => {
-    const tab = editorTabsRef.value?.children[idx] as HTMLElement | undefined
-    tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  })
+  if (props.activeIndex === idx) nextTick(revealActiveTab)
 }
 
 let tabResizeObserver: ResizeObserver | null = null
@@ -917,7 +901,9 @@ watch(() => props.files.length, () => {
             @auxclick="onTabAuxClick($event, idx)"
             @mousedown="onTabMouseDown"
             @contextmenu="handleTabContextMenu($event, idx)"
-            @keydown.enter="emit('switchFile', idx)"
+            @keydown.self="focusSiblingTab"
+            @keydown.enter.self="emit('switchFile', idx)"
+            @keydown.space.self.prevent="emit('switchFile', idx)"
             @dragstart="onTabDragStart(idx, $event)"
             @dragover="onTabDragOver($event, idx)"
             @dragend="onTabDragEnd"
@@ -962,6 +948,7 @@ watch(() => props.files.length, () => {
             />
             <span
               class="tab-close"
+              :title="t('common.close')"
               @click.stop="emit('closeFile', idx)"
             >&times;</span>
           </div>
@@ -1727,6 +1714,8 @@ watch(() => props.files.length, () => {
 }
 
 .editor-tab:hover .tab-close { opacity: 0.6; }
+.editor-tab.active .tab-close, .editor-tab:focus-visible .tab-close { opacity: 0.8; }
+.editor-tab:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
 /* 白色叠加在浅色主题下几乎不可见——走主题变量 */
 .tab-close:hover { opacity: 1 !important; background: var(--bg-hover); }
 

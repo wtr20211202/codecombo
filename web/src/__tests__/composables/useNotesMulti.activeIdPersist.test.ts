@@ -50,6 +50,7 @@ vi.mock('@/api/client', () => ({
 
 import { useNotesMulti, resetNotesEngines } from '@/composables/useNotesMulti'
 import { useInstanceStore } from '@/stores/instance'
+import { useUIStateStore } from '@/stores/uiState'
 import { resetNaiveRuntimeMocks } from '@/__tests__/mocks/naiveRuntime'
 
 const NOW = '2026-11-07T10:00:00.000Z'
@@ -172,6 +173,9 @@ describe('select()/createNote() 成功即写（P-20261112-6-S2）', () => {
     uiStateGet.mockResolvedValue({ data: { local: { notesView: { open: true, activeId: 'n2' } } } })
     const notes = await setup()
     expect(notes.activeId.value).toBe('n2')
+    // 基底经启动读取建立：P-20261225-1 读写分家后读取器（loadList 链）只读化，
+    // 不再顺带建基底——backfillNestedSubfields 的回填源=loadState 基底
+    await useUIStateStore().loadState()
     await notes.select('n1')
     await flushPromises() // 写端 void 发射，flush 后断言
     expect(activeIdPatches()).toEqual([{ open: true, activeId: 'n1' }])

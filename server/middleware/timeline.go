@@ -31,11 +31,52 @@ import (
 //
 // panic 摘要只留类型 + 截断文本（≤200 字符），不带栈；导出时再过 Redactor。
 
+// firstByteRecorder 包装 gin.ResponseWriter 记首次写出时刻（P-20261223-8 S4）：
+// 覆盖响应面的四个写出入口（Write/WriteString/WriteHeader/WriteHeaderNow），
+// 其余方法经嵌入透传——首字节前的耗时（handler 计算段）与首字节后的耗时
+// （响应体传输段）由此可分
+type firstByteRecorder struct {
+	gin.ResponseWriter
+	firstWriteAt time.Time
+}
+
+func (w *firstByteRecorder) mark() {
+	if w.firstWriteAt.IsZero() {
+		w.firstWriteAt = time.Now()
+	}
+}
+
+func (w *firstByteRecorder) Write(b []byte) (int, error) {
+	w.mark()
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *firstByteRecorder) WriteString(s string) (int, error) {
+	w.mark()
+	return w.ResponseWriter.WriteString(s)
+}
+
+func (w *firstByteRecorder) WriteHeader(code int) {
+	w.mark()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *firstByteRecorder) WriteHeaderNow() {
+	w.mark()
+	w.ResponseWriter.WriteHeaderNow()
+}
+
 // RequestTimeline 请求时间线记录
 func RequestTimeline() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		logSeq := diagnostics.LogWriteSequence()
+		// 请求分段（P-20261223-8 S4）：writer 换成首字节记录形态——下游
+		// （Logger 与路由）照常用 c.Writer 写响应，首字节时刻被动捕获；
+		// ResponseWriter 接口全实现（嵌入透传）， Hijack/Flush 等不受影响
+		fw := &firstByteRecorder{ResponseWriter: c.Writer}
+		c.Writer = fw
+		handlerDone := time.Time{}
 		defer func() {
 			p := recover()
 			end := time.Now()
@@ -61,6 +102,15 @@ func RequestTimeline() gin.HandlerFunc {
 				Probe:       isProbeRoute(route),
 				Silent:      diagnostics.LogWriteSequence() == logSeq,
 			}
+			// 请求分段（P-20261223-8 S4）：HandlerMS 在 body 里 c.Next() 返回后
+			// 采到（panic 通路跳过它——缺席即「处理链没走完」的证据）；
+			// FirstByteMS 是 writer 包装被动捕获的首字节时刻
+			if !handlerDone.IsZero() {
+				rec.HandlerMS = handlerDone.Sub(start).Milliseconds()
+			}
+			if !fw.firstWriteAt.IsZero() {
+				rec.FirstByteMS = fw.firstWriteAt.Sub(start).Milliseconds()
+			}
 			if p != nil {
 				rec.Panic = true
 				rec.PanicSummary = panicSummary(p)
@@ -74,6 +124,7 @@ func RequestTimeline() gin.HandlerFunc {
 			}
 		}()
 		c.Next()
+		handlerDone = time.Now()
 	}
 }
 

@@ -41,7 +41,6 @@ import (
 	"codecombo/server/notification"
 	"codecombo/server/peercert"
 	"codecombo/server/servicectx"
-	"codecombo/server/share"
 	"codecombo/server/store"
 	"codecombo/server/tlsutil"
 	"codecombo/server/update"
@@ -230,7 +229,8 @@ func Run(opts Options) {
 	// 主 goroutine panic 兜底（必改B 补充面，仅结构化留痕）：先落当天日志再
 	// re-panic 保留原崩溃语义（runtime 打印 + crash.log 转储 + 退出码 2）。
 	// 只护本 goroutine——其他 goroutine 的 panic 由 crash.log 兜；不逐个包
-	// recover（会掩盖 bug）。注册在 defer h.Close() 之后 → LIFO 先于关文件执行
+	// recover（会掩盖 bug）。注册在 defer h.Close() 之后 → LIFO 先于关文件执行；
+	// Close 会先排空异步队列（P-20261223-3），这条 fatal 行因此确实落到盘上
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("fatal: panic in main goroutine", "panic", r, "stack", string(debug.Stack()))
@@ -272,6 +272,13 @@ func Run(opts Options) {
 	store.SetDefault(store.New(doc, func(n notification.Notification) {
 		bus.Publish(kernel.Envelope{Topic: notification.TopicNew, Payload: n})
 	}))
+	// 存储写延迟探针（P-20261223-8 S5）：filestore 计时钩子 → 诊断聚合面
+	// （state/store-write.json）；审计索引规模经同面注入——两处都是叶子包桥接
+	//（filestore/store 不 import diagnostics，方向由组合根收敛）
+	filestore.SetStoreWriteProbe(diagnostics.RecordStoreWrite)
+	diagnostics.SetStoreWriteAuditIndexProvider(func() any {
+		return store.AuditIndexStatsSnapshot()
+	})
 
 	// ===== 启动期数据治理（持久化纪律，见 docs/PERSISTENCE_LANES.md）=====
 	// 迁移类写盘副作用一律在启动期完成，读路径保持只读（车道 1 禁令）
@@ -309,6 +316,21 @@ func Run(opts Options) {
 		store.Get().Notification.Add(configCorruptNotification(rep))
 	}
 	cleanupOrphanKinds("aiproviders", "opschat_sessions")
+
+	// 审计索引预热（P-20261223-1）：后台一遍全量读建内存索引，此后审计列表/
+	// 游标/计数/清理读面只碰本页的键——每日巡检的分页循环从「全仓连扫」降为
+	// 「读一遍」。异步不阻塞启动监听；失败只 Warn 并在 30 秒后补试一次（避开
+	// 盘忙窗口错过预热），仍失败则等首用同步重建（ensureIndex 单飞语义，
+	// 预热与重建无旁路）
+	go func() {
+		if err := store.Get().Audit.WarmIndex(); err != nil {
+			slog.Warn("audit index warm failed, retry in 30s", "err", err)
+			time.Sleep(30 * time.Second)
+			if err := store.Get().Audit.WarmIndex(); err != nil {
+				slog.Warn("audit index warm failed again, first use will build synchronously", "err", err)
+			}
+		}
+	}()
 
 	// 自定义智能体运行时：随启动从生效设置同步进 Provider 注册表（此后经
 	// 设置 API 增删改时由 saveAndSyncSettings 即时同步）。注册后选型/白名单/
@@ -622,11 +644,16 @@ func Run(opts Options) {
 			for sig := range opts.SignalCh {
 				if shuttingDown {
 					slog.Warn("second signal during shutdown — forcing exit", "signal", sig)
+					h.Flush() // os.Exit 绕过 defer：在途日志行先落盘（P-20261223-3）
 					os.Exit(1)
 				}
 				shuttingDown = true
 				slog.Info("received signal, shutting down", "signal", sig)
 				go func() {
+					// 停机最终快照（P-20261223-8 S7②）：必须在采样器仍存活时写
+					// （Run 的 defer StopAutoSnapshot 在本链之后才执行）——重启前
+					// 的内存态证据不再随进程一起消失
+					diagnostics.WriteShutdownSnapshot()
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					_ = srv.Shutdown(ctx)
@@ -640,6 +667,9 @@ func Run(opts Options) {
 	// 同一动作注册为自更新重启钩子（ApplyUpdate 拉起更新子进程后本进程必须退出，
 	// 更新子进程的 waitForProcess(pid) 才能继续——历史缺陷：只拉起不退出，更新必超时回滚）
 	shutdownFn := func() {
+		// 停机最终快照（P-20261223-8 S7②）：页面重启/自更新重启/关机端点三链
+		// 共用本函数——重启前的停顿与慢请求证据照常落盘（采样器此时全部存活）
+		diagnostics.WriteShutdownSnapshot()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
@@ -710,6 +740,7 @@ func Run(opts Options) {
 			// spawn 兜底——混合版本三态由守卫兜住
 			slog.Info("restart: npm wrapper foreground form — exiting for wrapper respawn", "exitCode", update.RestartExitCode)
 			shutdownFn()
+			h.Flush() // os.Exit 绕过 defer：在途日志行先落盘（P-20261223-3）
 			os.Exit(update.RestartExitCode)
 		}
 		// 前台/裸进程：先释放监听再以原参数 spawn 自身（新进程即时可绑）；
@@ -1098,193 +1129,4 @@ func startAutoFetch(ctx context.Context, interval time.Duration) {
 			return
 		}
 	}
-}
-
-// ==================== 日志 ====================
-
-// dailyHandler 实现 slog.Handler，输出到 stderr + 按天滚动日志文件
-type dailyHandler struct {
-	mu      sync.Mutex
-	logDir  string
-	prefix  string
-	curDate string
-	curFile *os.File
-	maxAge  int
-	// maxAgeFn 留存天数动态读取口（P-20261003-123）：settings 就绪后由组合根
-	// 注入一次、此后只读（写入发生在任何巡更 goroutine 启动之前，无数据竞争）。
-	// 每次清理执行时取最新配置，调整 settings.logRetentionDays 次日巡更生效
-	// 无需重启；未注入（启动初期 settings 未就绪的首轮兜底清理）回落 maxAge
-	maxAgeFn func() int
-	// level 指针形态（P-20261122-9 必改C）：CC_LOG_LEVEL 解析结果挂 LevelVar，
-	// Enabled 每记录读一次 Level()——切换级别无需重建 handler/重启之外的机制，
-	// 也给「诊断模式短窗开启」留下运行期调整口（当前入口仅 env，评审拒绝设置页）
-	level *slog.LevelVar
-}
-
-// legacyLogPrefix 旧版日志文件名前缀（P-20261025-1 标识切换前的存量文件）。
-// CleanOldLogs 对新旧两个前缀同规则清理；读取侧兜底见 api/system/servicelogs.go
-// 的 legacyLogPrefix（app↔api 单向依赖不可反向 import，双处字面量同名同步）
-const legacyLogPrefix = "simple-coding"
-
-// effectiveMaxAge 当前生效留存天数：优先动态读取口（越界脏值已由
-// OrDefault 读取侧收敛默认），未注入回落构造默认
-func (h *dailyHandler) effectiveMaxAge() int {
-	if h.maxAgeFn != nil {
-		return h.maxAgeFn()
-	}
-	return h.maxAge
-}
-
-// Enabled 级别过滤：读 LevelVar（必改C），nil 兜底 Info——零值 handler 的
-// 测试构造不因新增指针字段而 panic
-func (h *dailyHandler) Enabled(_ context.Context, l slog.Level) bool {
-	if h.level == nil {
-		return l >= slog.LevelInfo
-	}
-	return l >= h.level.Level()
-}
-
-func (h *dailyHandler) Handle(_ context.Context, r slog.Record) error {
-	// 写盘耗时探针（P-20261124-1 S1④）：wait = 等 handler 互斥锁，write =
-	// stderr + 按日文件实际写。慢样本进 diagnostics 的内存环，导出进
-	// collection-report.logWrite——请求 duration 不含这段，2026-11-24 的
-	// 「日志 gap 但请求有完成」类疑点靠它区分「日志被阻塞」与「没请求」。
-	t0 := time.Now()
-	h.mu.Lock()
-	waited := time.Since(t0)
-
-	buf := make([]byte, 0, 256)
-	buf = append(buf, r.Time.Format("2006-01-02 15:04:05")...)
-	buf = append(buf, " ["...)
-	buf = append(buf, r.Level.String()...)
-	buf = append(buf, "] "...)
-	buf = append(buf, r.Message...)
-	r.Attrs(func(a slog.Attr) bool {
-		buf = append(buf, ' ')
-		buf = append(buf, a.Key...)
-		buf = append(buf, '=')
-		buf = append(buf, a.Value.String()...)
-		return true
-	})
-
-	line := string(buf)
-	writeStart := time.Now()
-	fmt.Fprintln(os.Stderr, line)
-
-	f := h.getFile()
-	if f != nil {
-		fmt.Fprintln(f, line)
-	}
-	writeDur := time.Since(writeStart)
-	h.mu.Unlock()
-
-	// 锁外记录：探针内部还有自己的互斥锁，避免与 handler 锁嵌套
-	diagnostics.RecordLogWrite(waited, writeDur)
-	return nil
-}
-
-// WithAttrs 返回自身；当前不支持 slog.With() 预附加属性
-func (h *dailyHandler) WithAttrs(attrs []slog.Attr) slog.Handler { return h }
-func (h *dailyHandler) WithGroup(name string) slog.Handler       { return h }
-
-func (h *dailyHandler) getFile() *os.File {
-	today := time.Now().Format("2006-01-02")
-	if h.curDate == today && h.curFile != nil {
-		return h.curFile
-	}
-	if h.curFile != nil {
-		h.curFile.Close()
-	}
-	logPath := filepath.Join(h.logDir, h.prefix+"-"+today+".log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to open log file: %v\n", err)
-		return nil
-	}
-	h.curDate = today
-	h.curFile = f
-	return h.curFile
-}
-
-func (h *dailyHandler) Close() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.curFile != nil {
-		h.curFile.Close()
-		h.curFile = nil
-	}
-}
-
-func (h *dailyHandler) CleanOldLogs() {
-	entries, err := os.ReadDir(h.logDir)
-	if err != nil {
-		return
-	}
-	cutoff := time.Now().AddDate(0, 0, -h.effectiveMaxAge())
-	// 双前缀清理：新前缀照旧，旧前缀（标识切换前存量）同规则滚出保留期——
-	// 否则旧文件永生（读侧已不产新文件，旧前缀只减不增）
-	prefixes := []string{h.prefix + "-", legacyLogPrefix + "-"}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		matched := ""
-		for _, p := range prefixes {
-			if strings.HasPrefix(entry.Name(), p) && strings.HasSuffix(entry.Name(), ".log") {
-				matched = p
-				break
-			}
-		}
-		if matched == "" {
-			continue
-		}
-		dateStr := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), matched), ".log")
-		t, err := time.Parse("2006-01-02", dateStr)
-		if err != nil {
-			continue
-		}
-		if t.Before(cutoff) {
-			os.Remove(filepath.Join(h.logDir, entry.Name()))
-		}
-	}
-}
-
-// ginLogFormatter gin 访问日志 formatter：gin 默认行尾追加 rid=<request-id>
-// （P-20261003-216）。行仍经 slogWriter 桥接（RedactLogLine 脱敏照旧生效），
-// 落盘后按 rid 可与响应头 X-Request-Id / 前端 errorLog 精确对齐
-func ginLogFormatter(p gin.LogFormatterParams) string {
-	if p.Latency > time.Minute {
-		p.Latency = p.Latency.Truncate(time.Second)
-	}
-	rid, _ := p.Keys[middleware.GinKeyRequestID].(string)
-	return fmt.Sprintf("[GIN] %v | %3d | %13v | %15s | %-7s %#v rid=%s\n%s",
-		p.TimeStamp.Format("2006/01/02 - 15:04:05"),
-		p.StatusCode,
-		p.Latency,
-		p.ClientIP,
-		p.Method,
-		p.Path,
-		rid,
-		p.ErrorMessage,
-	)
-}
-
-// slogWriter 将 gin 请求日志桥接到 slog（Info 级别用于请求日志，Error 级别用于错误日志）。
-// 落 slog 前过 RedactLogLine 脱敏（P-20261002-95）：gin 访问日志的路径段
-// /api/share/:token（撤销/轮换/有效期，含活跃 token）与 query 里的 OAuth
-// device_code 都是凭据值，gin v1.12 默认把 RawQuery 一并拼进日志行
-type slogWriter struct{ level slog.Level }
-
-func (w *slogWriter) Write(p []byte) (n int, err error) {
-	start := time.Now()
-	msg := share.RedactLogLine(strings.TrimRight(string(p), "\n\r"))
-	if w.level >= slog.LevelError {
-		slog.Error("gin", "msg", msg)
-	} else {
-		slog.Info("gin", "msg", msg)
-	}
-	// 桥接总耗时（含 handler 的 wait+write）：与 dailyHandler 的 writeMs 对比
-	// 可分离「日志 handler 内部阻塞」与「slog 自身开销」（P-20261124-1 S1④）
-	diagnostics.RecordLogBridge(time.Since(start))
-	return len(p), nil
 }

@@ -186,6 +186,17 @@ func (b *ScrollbackBuffer) EarliestTime() (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// Written 累计写入字节（绝对偏移锚点，单调递增，锁内读）。liveterm 订阅重播种
+// 的偏移对齐判据（P-20261216-2）：快照终点 E = 取数时点的 Written；onOutput
+// 回调内 readLoop（单写者）正阻塞在派发上，此刻读数即当前块的终点偏移——
+// 终点 ≤E 的块对「种子已含该块」的订阅跳过，消除「已写环、未派发」在途块的
+// 重复方向
+func (b *ScrollbackBuffer) Written() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.written
+}
+
 // rewindToRuneStart 从 idx 向前回退到 data[idx] 是 UTF-8 字符起始字节的位置
 // 用于单次写入超容量时按完整字符截断
 func rewindToRuneStart(data []byte, idx int) int {
@@ -306,6 +317,12 @@ func (b *ScrollbackBuffer) lineWindowStart(start, end uint64, maxLines int) uint
 // 可读会小于此值，Next 会提前 EOF）
 func (r *ScrollbackReader) Len() int {
 	return int(r.end - r.start)
+}
+
+// End 捕获窗口终点的绝对偏移（捕获时点定格，等于该时点的 Written）。liveterm
+// 订阅重播种记快照终点 E 供偏移对齐（P-20261216-2）：纯字段读，捕获后不变
+func (r *ScrollbackReader) End() uint64 {
+	return r.end
 }
 
 // Next 拷贝下一段到 p（≤len(p) 字节），返回实际字节数；窗口耗尽返回

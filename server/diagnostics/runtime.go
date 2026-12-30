@@ -41,6 +41,18 @@ func renderRuntime(opts Options, red *Redactor) string {
 			doc["egress"] = opts.Runtime.Egress
 		}
 		notes = append(notes, opts.Runtime.Notes...)
+		// 超时投影的显式 skipped 占位（P-20261223-2 S1）：此前 nil 的
+		// ingress/egress 是直接省略键——「这段是 0 还是没采到」读者无从分辨，
+		// 而最可能超时的恰是读盘重的投影。对每个超时项写与 terminalSessions/
+		// watcher 同款的 skipped 占位（时长从 Probes 计时账对读）并入 notes，
+		// 导出照常 200
+		for _, name := range opts.Runtime.TimedOut {
+			doc[name] = map[string]any{
+				"status": "skipped",
+				"reason": runtimeTimedOutReason(name, opts.Runtime),
+			}
+			notes = append(notes, name+" projection timed out and was skipped for this export")
+		}
 	} else {
 		notes = append(notes, "store-derived runtime sections skipped: collecting from CLI while the service store is not initialized (see ingress/egress projections via GET /api/system/ingress-overview|egress-overview once the service is up)")
 	}
@@ -72,6 +84,27 @@ func renderRuntime(opts Options, red *Redactor) string {
 		return "{}\n"
 	}
 	return string(buf) + "\n"
+}
+
+// runtimeTimedOutReason 超时占位的 reason 文本：时长从注入面的逐项计时账对读
+// （账里没有——旧注入方未填 Probes——就省略时长子句，不猜数值）
+func runtimeTimedOutReason(name string, rt *RuntimeInputs) string {
+	reason := "projection timed out"
+	if d := runtimeProbeDuration(name, rt); d != "" {
+		reason += " after " + d
+	}
+	return reason + " — see collection-report runtime:" + name
+}
+
+// runtimeProbeDuration 超时投影的放弃时长（可读化用）：从注入面的逐项计时账
+// 对读，账里没有回落空串
+func runtimeProbeDuration(name string, rt *RuntimeInputs) string {
+	for _, p := range rt.Probes {
+		if p.Name == name && p.Status == string(ProbeTimeout) && p.DurationMS > 0 {
+			return (time.Duration(p.DurationMS) * time.Millisecond).Round(time.Millisecond).String()
+		}
+	}
+	return ""
 }
 
 // runtimeEnv CC_* env 白名单（必改B/D：只白名单，值过 mask + 路径归一）。

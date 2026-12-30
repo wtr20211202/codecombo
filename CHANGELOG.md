@@ -9,6 +9,99 @@ history is not part of this public changelog.
 
 ## [Unreleased]
 
+## [0.0.1-beta.13] - 2026-12-30
+
+### Added
+
+- **Remote instances stay consistent** — working on a remote instance now
+  keeps every panel on the same page: file preview, note saving when its
+  tab closes, and deploy/clone progress channels all follow the instance
+  you are currently in; the Settings page labels which instance it is
+  showing; and the Agent operations channel deliberately reconnects on an
+  instance switch, so remote Agent events are no longer silently lost.
+  Saving the main settings package while connected to a remote instance
+  now shows a one-time "saved to the local instance" notice, so a change
+  meant for the remote machine is not mistaken for a local one.
+- **Whole-machine memory monitoring** — the system monitor gains a
+  host-level memory watermark (sampled from a throttled health endpoint on
+  all four platforms, with process memory accounting corrected to the
+  same yardstick), plus latched notifications that fire when usage crosses
+  a level instead of chattering around it.
+- **Diagnostics: what happened around a stall** — the diagnostics bundle
+  gains seven additions: host state captured right after a detected stall,
+  per-process I/O and CPU attribution, disk latency timeline, per-stage
+  request breakdown and WebSocket replay timing, a storage write-latency
+  probe, an automatic summary of the access log, and retention across
+  restarts. Exporting is also honest about itself: a running collection is
+  injected with a bounded wait instead of blocking, a status endpoint
+  reports progress, and the frontend polls it and reports the real
+  outcome (queued / done / failed) instead of guessing.
+- **Live terminal: visitors can replay history** — a visitor joining a
+  shared terminal mid-stream now receives the full scrollback (offset
+  aligned, fed in chunks, within an 8 MB budget), so redraw-heavy programs
+  (such as coding agents) show the visitor the same history the host
+  sees, instead of only what happens after they joined.
+- **Host list ordering** — remote-management host groups and hosts can be
+  reordered (move up/down, drag headers and hosts, root-level drag order),
+  and the file manager's path bar segments are click-to-edit.
+- **Notes: untitled notes are distinguishable** — multiple "Untitled
+  note" tabs and sidebar entries now carry persistent per-note numbers
+  (lowest free number reused), assigned by the server so every window
+  agrees.
+- **Commit history: filter by author** — recognized authors appear as
+  multi-select filter tags; the server side OR-s the selected authors
+  together, with case-insensitive substring matching consistent between
+  list and search.
+
+### Changed
+
+- **Faster everywhere it was waiting** — server logs are written
+  asynchronously through a bounded queue (responses no longer wait for
+  log flushes, roughly three orders of magnitude fewer write syscalls;
+  dropped lines are counted, shutdown drains what it can); UI-state saves
+  skip the disk sync while keeping atomic replacement, so saving a layout
+  no longer stalls on disk; the dashboard's outbound checks (instance
+  probing, update check) run in parallel with limits and back off after
+  failures instead of blocking or retrying in a tight loop; and the
+  dashboard version lookup is cached in-process and fetched after the
+  page settles instead of competing with startup.
+- **Update checks remember failures** — when the update source is
+  unreachable, checks within a backoff window (starting at 10 minutes,
+  doubling per consecutive failure, capped at 6 hours) return the last
+  conclusion without paying another connection timeout; switching sources
+  clears the memory, and `?force=1` on the check endpoint bypasses it.
+- **Interface polish** — the project home adapts faster and lists projects
+  sooner; workspace keyboard navigation and tab scrolling are smoother
+  with the dashboard and share manager loaded on demand; large-directory
+  scrolling and terminal output handling are optimized and project forms
+  behave consistently.
+
+### Fixed
+
+- **Layout restore no longer opens vanished files** — restoring a layout
+  verifies every file against the instance first (batch existence check),
+  drops the dead entries and persists the cleaned layout, instead of
+  surfacing 404 errors; instance switching also resets in-memory preview
+  state and skips deep links to files outside the current instance.
+- **Remote file preview through a proxy** — HTML previews use relative
+  bases (page shell links and docx embedded media included), so
+  proxied instances no longer resolve assets against the wrong prefix.
+- **Special characters in file names** — names containing `#`, `?` or
+  `%` now survive the instance proxy byte-for-byte (escaped-path
+  forwarding, no double decoding), matching direct access; path-traversal
+  protection is unchanged.
+- **Multi-tab settings stomping** — reading UI state no longer resets the
+  dirty-key baseline, so two tabs editing settings no longer overwrite
+  each other's changes on save (reads and writes are separated; the
+  baseline is established once at startup).
+- **Status-bar version badge self-heals** — a badge that failed to load at
+  startup now retries with backoff and can be retriggered, with a loading
+  placeholder instead of staying blank.
+- **Diagnostics disk statistics** — fixed `/proc/diskstats` column
+  misparsing (real 14-column layout, read/write times now filled) and
+  triple counting across whole-disk/partition/device mappings (only
+  physical disks are counted).
+
 ## [0.0.1-beta.12] - 2026-12-08
 
 ### Added
@@ -856,7 +949,8 @@ First public release (beta).
   what's-inside toolbox inventory, typical-scenario walkthroughs, and an
   open contribution guide (DCO-signed PRs welcome).
 
-[Unreleased]: https://github.com/wtr20211202/codecombo/compare/v0.0.1-beta.12...HEAD
+[Unreleased]: https://github.com/wtr20211202/codecombo/compare/v0.0.1-beta.13...HEAD
+[0.0.1-beta.13]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.13
 [0.0.1-beta.12]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.12
 [0.0.1-beta.11]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.11
 [0.0.1-beta.10]: https://github.com/wtr20211202/codecombo/releases/tag/v0.0.1-beta.10

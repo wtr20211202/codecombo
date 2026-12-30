@@ -75,10 +75,15 @@ test('请求 ID 三层对齐：响应头 → 错误条目短码 → 后端日志
   await pathInput.fill(serverPath(noSuchDir))
   await pathInput.press('Enter')
 
-  // 第 1 层：响应头带 16 位 hex 关联 ID
+  // 第 1 层：响应头带合法请求号。格式断言 = 服务端 requestIDRe 同一口径
+  // （requestid.go：8~64 位字母数字加连字符下划线）——页面请求自 P-20261124-2
+  // 起 axios 拦截器自带 sc-<36 进制时间戳>-<随机串> 请求号（diagSanitize
+  // newClientRequestId），服务端对合法上游号原样沿用，取到的恒为 sc- 形态
+  // 而非 16 位纯 hex（旧断言 /^[0-9a-f]{16}$/ 自此恒红，第 2/3 层从未跑到；
+  // audit-log 同款旧断言已由 8cecd47f 对齐，P-20261228-1 收口最后一处）
   const resp = await respPromise
   const rid = resp.headers()['x-request-id'] || ''
-  expect(rid).toMatch(/^[0-9a-f]{16}$/)
+  expect(rid).toMatch(/^[0-9A-Za-z_-]{8,64}$/)
 
   // 失败时弹窗保持打开并挡住底部面板——先取消收起
   await modal.getByRole('button', { name: '取消' }).click()
@@ -97,6 +102,10 @@ test('请求 ID 三层对齐：响应头 → 错误条目短码 → 后端日志
   await expect(errRow).toBeVisible({ timeout: 10000 })
   await expect(errRow.locator('[data-testid="errorlog-request-id"]')).toHaveText(rid)
 
-  // 第 3 层：后端日志存在 rid= 同值的访问行（跨面对齐的最终证据）
-  expect(ridInServerLogs(rid)).toBe(true)
+  // 第 3 层：后端日志存在 rid= 同值的访问行（跨面对齐的最终证据）。
+  // 服务日志自 P-20261223-3 起经有界队列后台写出（bufio 64KB + 200ms 周期
+  // 冲刷，logdaily.go logFlushInterval），同步直读是竞态——改轮询等落盘，
+  // 8s 相对 200ms 冲刷周期留足余量且在用例 30s 预算之内（极端积压由用例级
+  // 超时兜底，不再调大）
+  await expect.poll(() => ridInServerLogs(rid), { timeout: 8000 }).toBe(true)
 })

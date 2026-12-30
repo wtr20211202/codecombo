@@ -118,3 +118,46 @@ describe('useRemoteFileBrowser 路径历史 + pin（P-20261006-19）', () => {
     expect(browser.pinnedPaths.value).toEqual([])
   })
 })
+
+describe('useRemoteFileBrowser 面包屑点栏即编辑（P-20261216-1）', () => {
+  it('末段面包屑（当前目录）点击进编辑态且预填当前路径', async () => {
+    const { browser } = setup('h1')
+    await nextTick()
+    await navigate(browser.cwd, '/docs')
+    expect(browser.crumbs.value).toEqual([
+      { name: '/', path: '/' },
+      { name: 'docs', path: '/docs' },
+    ])
+    expect(browser.showPathInput.value).toBe(false)
+    browser.clickCrumb({ name: 'docs', path: '/docs' })
+    expect(browser.showPathInput.value).toBe(true)
+    expect(browser.pathDraft.value).toBe('/docs')
+    // cwd 未被误改（末段点击只开编辑，不触发重导航）
+    expect(browser.cwd.value).toBe('/docs')
+  })
+
+  it('非末段面包屑点击仍上跳（不进编辑态）', async () => {
+    const { browser } = setup('h1')
+    await nextTick()
+    await navigate(browser.cwd, '/docs/sub')
+    browser.clickCrumb({ name: 'docs', path: '/docs' })
+    expect(browser.showPathInput.value).toBe(false)
+    expect(browser.cwd.value).toBe('/docs')
+  })
+
+  it('盘符路径末段点击同样进编辑并预填；非末段根段点击上跳', async () => {
+    const { browser } = setup('h1')
+    await nextTick()
+    await navigate(browser.cwd, 'C:/Users/x')
+    // 末段（当前目录）点击 = 进编辑 + 预填，cwd 不动
+    browser.clickCrumb({ name: 'x', path: 'C:/Users/x' })
+    expect(browser.showPathInput.value).toBe(true)
+    expect(browser.pathDraft.value).toBe('C:/Users/x')
+    expect(browser.cwd.value).toBe('C:/Users/x')
+    // 收起编辑态后点非末段根段 = 上跳回盘符根
+    browser.showPathInput.value = false
+    browser.clickCrumb({ name: 'C:/', path: 'C:/' })
+    expect(browser.showPathInput.value).toBe(false)
+    expect(browser.cwd.value).toBe('C:/')
+  })
+})

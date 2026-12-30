@@ -248,11 +248,11 @@ func emptyRepoFixture(t *testing.T) string {
 func TestIsNoCommitsError(t *testing.T) {
 	empty := emptyRepoFixture(t)
 
-	_, err := GetLog(empty, "", 10, 0, "", "", "")
+	_, err := GetLog(empty, "", 10, 0, nil, "", "")
 	if err == nil || !IsNoCommitsError(empty, err) {
 		t.Fatalf("bare log in empty repo should be no-commits error, err=%v", err)
 	}
-	_, err = GetLog(empty, "main", 10, 0, "", "", "")
+	_, err = GetLog(empty, "main", 10, 0, nil, "", "")
 	if err == nil || !IsNoCommitsError(empty, err) {
 		t.Fatalf("branch-arg log in empty repo should be no-commits error, err=%v", err)
 	}
@@ -266,7 +266,7 @@ func TestIsNoCommitsError(t *testing.T) {
 	}
 
 	repo := searchRepoFixture(t)
-	_, err = GetLog(repo, "no-such-branch", 10, 0, "", "", "")
+	_, err = GetLog(repo, "no-such-branch", 10, 0, nil, "", "")
 	if err == nil {
 		t.Fatal("bad ref in non-empty repo should error")
 	}

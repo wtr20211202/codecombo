@@ -1,4 +1,4 @@
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { browseApi } from '../api/client'
 import { serverPathSep } from './useServerPathSep'
 
@@ -25,6 +25,11 @@ export function usePathBrowse(pathRef: Ref<string>, options?: PathBrowseOptions)
   const selectedIdx = ref(-1)
   let suggestTimer: ReturnType<typeof setTimeout> | null = null
   let suggestGen = 0
+  let browseGen = 0
+  if (getCurrentScope()) onScopeDispose(() => {
+    blurSuggestions()
+    closeBrowse()
+  })
 
   // 浏览面板状态
   const browseDirs = ref<DirEntry[]>([])
@@ -138,27 +143,35 @@ export function usePathBrowse(pathRef: Ref<string>, options?: PathBrowseOptions)
       e.preventDefault()
       selectSuggestion(suggestions.value[selectedIdx.value]!)
     } else if (e.key === 'Escape') {
-      showSuggestions.value = false
+      e.preventDefault()
+      e.stopPropagation()
+      blurSuggestions()
     }
   }
 
   function blurSuggestions() {
+    suggestGen++
+    if (suggestTimer) clearTimeout(suggestTimer)
+    suggestTimer = null
     showSuggestions.value = false
+    selectedIdx.value = -1
   }
 
   async function browseDirectory(path?: string) {
+    const gen = ++browseGen
     browseLoading.value = true
     browseActive.value = true
-    showSuggestions.value = false
+    blurSuggestions()
     suggestions.value = []
     try {
       const res: any = await browseApi.list(path)
+      if (gen !== browseGen) return
       browseDirs.value = res.data || []
       browseCurrent.value = res.current || ''
     } catch {
-      browseDirs.value = []
+      if (gen === browseGen) browseDirs.value = []
     } finally {
-      browseLoading.value = false
+      if (gen === browseGen) browseLoading.value = false
     }
   }
 
@@ -196,6 +209,7 @@ export function usePathBrowse(pathRef: Ref<string>, options?: PathBrowseOptions)
   }
 
   function closeBrowse() {
+    browseGen++
     browseActive.value = false
     browseDirs.value = []
     browseCurrent.value = ''

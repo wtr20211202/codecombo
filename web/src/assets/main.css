@@ -239,6 +239,29 @@ html {
   background-color: rgba(0, 0, 0, 0.55) !important;
 }
 
+/* 项目表单共用弹窗外观。保留内容区可见溢出，避免裁切路径和 URL 联想菜单。 */
+.n-dialog.workspace-form-dialog {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-default);
+  padding: var(--space-4);
+}
+.workspace-form-dialog .n-dialog__title {
+  color: var(--text-primary);
+  font-weight: var(--fw-semibold);
+}
+.workspace-form-dialog .n-dialog__action {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-default);
+  gap: var(--space-2);
+}
+.workspace-form-dialog .n-dialog__action .n-button {
+  min-height: var(--hit-target-min);
+  border-radius: var(--radius-md);
+}
+.workspace-form-dialog .n-input:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 15%, transparent);
+}
+
 /* 输入框聚焦动画增强 */
 .n-input:focus-within {
   transition: border-color var(--motion-base) ease, box-shadow var(--motion-base) ease;

@@ -56,7 +56,7 @@ func mergeRepoFixture(t *testing.T) string {
 // findCommit 按主题首行前缀取提交（fixture 内提交消息唯一）
 func findCommit(t *testing.T, repo, subjectPrefix string) (hash string, parents int) {
 	t.Helper()
-	logs, err := GetLog(repo, "", 20, 0, "", "", "")
+	logs, err := GetLog(repo, "", 20, 0, nil, "", "")
 	if err != nil {
 		t.Fatalf("GetLog: %v", err)
 	}

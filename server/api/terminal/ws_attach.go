@@ -82,6 +82,9 @@ func (s *snapshotSource) Next(p []byte) (int, error) {
 // 续期。任一块写失败（对端断开/停滞超时）立即返回错误终止重放——不为已死
 // 连接继续灌剩余块；原生块级 deadline 下对端停滞最多拖 5s 即失败退出
 func sendScrollbackReplay(conn *wssafe.Conn, oneShot []byte, reader *terminal.ScrollbackReader) error {
+	// 回放计时（P-20261223-8 S4）：size==0 早退不记（无重放发生，环里不出现
+	// 「0 耗时」假样本）；两条路径共用同一起点
+	started := time.Now()
 	var src replaySource
 	size := 0
 	if reader != nil {
@@ -106,20 +109,23 @@ func sendScrollbackReplay(conn *wssafe.Conn, oneShot []byte, reader *terminal.Sc
 			}
 		}
 		_ = conn.SetWriteDeadline(time.Now().Add(replayChunkDeadline))
-		return conn.WriteMessage(websocket.BinaryMessage, buf[:filled])
+		werr := conn.WriteMessage(websocket.BinaryMessage, buf[:filled])
+		recordWSAttachReplay(filled, 1, time.Since(started), false, werr != nil)
+		return werr
 	}
 
 	// 分帧流式：128KB 一块，块级 deadline 续期；写失败即退出（连接已断/
 	// 停滞，优先止损）
-	started := time.Now()
 	chunk := make([]byte, replayChunkBytes)
 	frames, total := 0, 0
+	var chunkErr error
 	for {
 		n, err := src.Next(chunk)
 		if n > 0 {
 			_ = conn.SetWriteDeadline(time.Now().Add(replayChunkDeadline))
 			if werr := conn.WriteMessage(websocket.BinaryMessage, chunk[:n]); werr != nil {
-				return werr
+				chunkErr = werr
+				break
 			}
 			frames++
 			total += n
@@ -127,6 +133,12 @@ func sendScrollbackReplay(conn *wssafe.Conn, oneShot []byte, reader *terminal.Sc
 		if err != nil {
 			break // io.EOF 正常耗尽；其他读错误同样终止（数据源异常不再续块）
 		}
+	}
+	// 回放计时入环（P-20261223-8 S4）：分帧路径失败样本同样记（写中断耗时
+	// 是弱网证据）
+	recordWSAttachReplay(total, frames, time.Since(started), true, chunkErr != nil)
+	if chunkErr != nil {
+		return chunkErr
 	}
 	// 观测日志：仅分帧路径记录（单帧是常态不值得一条日志/会话）——
 	// 线上排查「重连慢」时以此定位大缓冲会话

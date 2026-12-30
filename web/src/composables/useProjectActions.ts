@@ -1,4 +1,4 @@
-import { ref, computed, watch, h } from 'vue'
+import { ref, computed, watch, h, onScopeDispose } from 'vue'
 import { createDiscreteApi } from 'naive-ui'
 import { useProjectStore } from '../stores/project'
 import { registerBeforeSwitchHook } from '../stores/instance'
@@ -457,10 +457,61 @@ export function useProjectActions(openFilesRef?: () => OpenFile[]) {
   const buildInfo = ref<{ version: string; commit: string; buildTime: string; goVersion: string; platform: string } | null>(null)
   const showVersionModal = ref(false)
 
-  async function fetchBuildInfo() {
+  // 版本信息自愈（P-20261208-2）：挂载期 settings GET 单发失败（弱网/远控/代理
+  // 抖动）此前整会话缺席——状态栏版本徽标 v-if 不渲染，刷新才回来。三层自愈：
+  // ① 失败指数退避重试（3s/10s 封顶 2 次，轻量 GET 防风暴）；
+  // ② buildInfo 仍 null 时 visibilitychange→visible 与 online 再触发（P-20261203-3
+  //    terminalWakeRecovery 同族触发面：唤醒语义=回到可见/网络恢复；仅失败期在挂，
+  //    成功即止卸监听，常驻开销为零）；
+  // ③ 作用域卸载清理：挂起退避定时器与唤醒监听随 Layout remount 一并回收
+  //    （实例切换 remount 不清理即泄漏），disposed 标记拦卸载后回写。
+  const BUILD_INFO_RETRY_DELAYS_MS = [3_000, 10_000]
+  let buildInfoRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let buildInfoRetryIdx = 0
+  let buildInfoInFlight = false
+  let buildInfoDisposed = false
+  let detachBuildInfoWake: (() => void) | null = null
+
+  function clearBuildInfoRetryTimer(): void {
+    if (buildInfoRetryTimer !== null) {
+      clearTimeout(buildInfoRetryTimer)
+      buildInfoRetryTimer = null
+    }
+  }
+
+  function detachBuildInfoWakeListeners(): void {
+    detachBuildInfoWake?.()
+    detachBuildInfoWake = null
+  }
+
+  /** 失败期唤醒监听（同族形态对齐 terminalWakeRecovery.attachWakeRecovery）：
+   *  visible 门控唤醒语义（hidden 派发不动作）+ online 直接触发；每次触发即读
+   *  buildInfo 现场，成功后监听已卸不再需要状态门控 */
+  function attachBuildInfoWake(): void {
+    if (detachBuildInfoWake) return
+    const onVisibleWake = (): void => {
+      if (document.visibilityState === 'visible') void fetchBuildInfo()
+    }
+    const onOnlineWake = (): void => { void fetchBuildInfo() }
+    document.addEventListener('visibilitychange', onVisibleWake)
+    window.addEventListener('online', onOnlineWake)
+    detachBuildInfoWake = () => {
+      document.removeEventListener('visibilitychange', onVisibleWake)
+      window.removeEventListener('online', onOnlineWake)
+    }
+  }
+
+  async function fetchBuildInfo(): Promise<void> {
+    // in-flight 去重（评审必改②）：退避定时器到期与可见性/online/占位点击并发时
+    // 合并为一次在途请求，不重复打 settings GET；已卸载不再发起
+    if (buildInfoInFlight || buildInfoDisposed) return
+    // 手动/事件触发顺手取消挂起退避（立即试，防定时器随后对同一会话空放一枪）
+    clearBuildInfoRetryTimer()
+    buildInfoInFlight = true
     try {
       // 后台启动请求：失败仅写 Console，不打扰用户
       const res = await settingsApi.get({ silent: true })
+      if (buildInfoDisposed) return // 卸载后不回写孤儿 ref
       buildInfo.value = {
         version: res.data?.version || 'dev',
         commit: res.data?.commit || 'none',
@@ -468,8 +519,33 @@ export function useProjectActions(openFilesRef?: () => OpenFile[]) {
         goVersion: res.data?.goVersion || '',
         platform: res.data?.platform || '',
       }
-    } catch { /* silent */ }
+      buildInfoRetryIdx = 0
+      detachBuildInfoWakeListeners() // 成功即止：卸唤醒监听，常驻开销为零
+    } catch {
+      if (buildInfoDisposed) return
+      if (buildInfoRetryIdx < BUILD_INFO_RETRY_DELAYS_MS.length) {
+        const delay = BUILD_INFO_RETRY_DELAYS_MS[buildInfoRetryIdx++]
+        buildInfoRetryTimer = setTimeout(() => {
+          buildInfoRetryTimer = null
+          void fetchBuildInfo()
+        }, delay)
+        // 首败起挂唤醒监听：退避间隙内用户切回 tab / 网络恢复即提前重试
+        attachBuildInfoWake()
+      }
+      // 退避耗尽仍失败：不排程了——再触发只靠唤醒事件或状态栏占位点击（手动出口）
+    } finally {
+      buildInfoInFlight = false
+    }
   }
+
+  // 生命周期清理（评审必改②）：onScopeDispose 在组件 setup 上下文等价
+  // onBeforeUnmount（useOverlayDwell/useQuickNav 同款惯例），failSilently 让
+  // 裸调用（单测无组件）静默跳过
+  onScopeDispose(() => {
+    buildInfoDisposed = true
+    clearBuildInfoRetryTimer()
+    detachBuildInfoWakeListeners()
+  }, true)
 
   async function copyCommitId() {
     if (buildInfo.value?.commit) {

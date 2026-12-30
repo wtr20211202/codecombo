@@ -48,9 +48,9 @@ func IsNoCommitsError(repoPath string, err error) bool {
 	return false
 }
 
-// 获取提交日志。author/since/until 为可选过滤：--author 精确/正则匹配作者，
-// since/until 接受 git 日期格式（前端传 YYYY-MM-DD）
-func GetLog(repoPath string, branch string, limit, skip int, author, since, until string) ([]model.Commit, error) {
+// 获取提交日志。authors/since/until 为可选过滤：authors 多值 OR 并集（多
+// --author 为 git 官方语义），since/until 接受 git 日期格式（前端传 YYYY-MM-DD）
+func GetLog(repoPath string, branch string, limit, skip int, authors []string, since, until string) ([]model.Commit, error) {
 	args := []string{"log", "-z", "--format=" + logFormat}
 	if limit > 0 {
 		args = append(args, "-n", fmt.Sprintf("%d", limit))
@@ -58,8 +58,17 @@ func GetLog(repoPath string, branch string, limit, skip int, author, since, unti
 	if skip > 0 {
 		args = append(args, "--skip", fmt.Sprintf("%d", skip))
 	}
-	if author != "" {
-		args = append(args, "--author="+author)
+	if len(authors) > 0 {
+		// 作者过滤口径：--fixed-strings -i（字面子串大小写不敏感），与 SearchLog
+		// 的 --grep 同口径。旧 BRE 正则口径下点选作者名（dependabot[bot] 这类
+		// 含 [] 的名字被当字符类）必 0 命中，多选点选场景没有理由要求正则转义；
+		// 多 --author 为 git 官方 OR 语义（任一命中即保留），AND 组合不做。
+		// 注意空串 --author= 在 git 中匹配全部提交——调用方（gitops handler）
+		// 负责剔空，本函数不代拟语义
+		args = append(args, "--fixed-strings", "-i")
+		for _, a := range authors {
+			args = append(args, "--author="+a)
+		}
 	}
 	if since != "" {
 		args = append(args, "--since="+since)

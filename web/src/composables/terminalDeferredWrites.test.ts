@@ -12,6 +12,19 @@ function seg(bytes: number, events: OscWriteSegment['events'] = []): OscWriteSeg
 }
 
 describe('createDeferredWriteQueue', () => {
+  it('连续多轮覆盖后只保留最新帧，释放后重新入队不串会话', () => {
+    const q = createDeferredWriteQueue()
+    const frames = Array.from({ length: MAX_DEFERRED_WRITE_SEGS * 5 + 17 }, () => seg(2))
+    frames.forEach(frame => q.enqueue(frame))
+    expect(q.bytes).toBe(MAX_DEFERRED_WRITE_SEGS * 2)
+    const out = q.drain()
+    expect(out.length).toBe(MAX_DEFERRED_WRITE_SEGS)
+    expect(out.every((v, i) => v === frames[frames.length - out.length + i])).toBe(true)
+    q.enqueue(seg(50))
+    q.clear()
+    expect(q.bytes).toBe(0)
+    expect(q.drain()).toEqual([])
+  })
   it('FIFO drain：入队序 = 重放序，drain 后队列清空', () => {
     const q = createDeferredWriteQueue()
     q.enqueue(seg(3))

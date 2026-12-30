@@ -493,7 +493,14 @@ export default {
   },
   settings: {
     saveHint: 'Save (Ctrl+S)',
+    // Local-instance notice after saving the main settings package in a remote
+    // instance context (P-20261218-1, fired by the http.ts response interceptor).
+    // Asserts only verified facts: no "all settings" wording (Git/remote hosts/
+    // deploy/migration sections act on the current instance); no navigation
+    // action (the migration entry lives in the settings dialog "Migration" section)
+    savedToLocalHint: 'Saved to the local instance (does not follow instance switching) — the current remote instance "{instance}" is unaffected; to sync, use Migration in Settings',
     title: 'Settings',
+    instanceBadgeTip: 'Current instance: {instance}. The following settings are saved on this machine and do not follow instance switching: appearance, keybindings, the main general & terminal items, workspace backup, API tokens, remote-access tunnel profiles, the TLS / data-retention / approval-rule / sensitive-pattern items in security, notification sounds & do-not-disturb, and the update switch in about. The rest (credentials, SSH keys, lock config, Git, remote hosts & deploy, migration, scheduled tasks, sentinel, notification push, update actions, path browsing, etc.) applies to the current instance.',
     autoFetch: 'Auto-fetch',
     autoFetchDesc: 'Periodically fetch updates from remote',
     externalAccessUrl: 'External access URL',
@@ -2889,7 +2896,7 @@ export default {
       confirm: 'Create share',
       confirmUnfiltered: 'Create anyway (unfiltered)',
       egressTitle: 'Turn off sensitive-value masking?',
-      egressIntroLive: 'The live view of “{name}” will no longer mask output: tokens, passwords and keys will be shown verbatim to everyone who opens the link. Continue only for trusted intranet collaboration.',
+      egressIntroLive: 'The live view of “{name}” will no longer mask output: tokens, passwords and keys will be shown verbatim to everyone who opens the link, and visitors can also scroll back through the session’s entire earlier output. Continue only for trusted intranet collaboration.',
       egressIntroFrozen: 'The output snapshot of “{name}” will no longer mask sensitive values: raw text is written into the snapshot and shown verbatim; the link is force-expired within 24 hours. Continue only for trusted intranet collaboration.',
       egressConfirm: 'I understand the risk, continue',
       modeMismatch: 'This session already has a live share; its existing masking setting was kept. To change it, “End live” first and re-share',
@@ -3249,6 +3256,9 @@ export default {
     groupNameLabel: 'Folder name',
     groupActions: 'Folder actions',
     groupEmpty: 'No hosts. Drag hosts here or use right-click move',
+    // Folder/host ordering (P-20261216-1): same wording as settings.agentTaskTemplates
+    moveUp: 'Move up',
+    moveDown: 'Move down',
     moveToGroup: 'Move to folder',
     rootGroup: 'Ungrouped',
     copyHost: 'Copy host',
@@ -4024,6 +4034,11 @@ export default {
   },
   errors: {
     network: 'Network connection issue, please check if the server is running',
+    // Timeout vs disconnect split (P-20261223-5 S4): a client-side timeout usually
+    // means "server alive but slow" — kept apart from real disconnection (network).
+    // Seconds come from the request's own timeout cap; timeoutNoSec when absent/0
+    timeout: 'No response for over {sec}s — the server may be busy',
+    timeoutNoSec: 'No response for a long time — the server may be busy',
     auth: 'Session expired, please authenticate again',
     forbidden: 'You do not have permission to perform this action',
     notFound: 'Resource not found or has been deleted',
@@ -4903,6 +4918,18 @@ export default {
     },
     searchPlaceholder: 'Search projects...',
     sortRecent: 'Recently Opened',
+    projects: 'My projects',
+    addLocal: 'Add local folder',
+    otherProjects: 'Other projects',
+    sortBy: 'Sort projects',
+    searchHint: 'Search by project name, path or branch',
+    clearSearch: 'Clear search',
+    noMatches: 'No matching projects',
+    loadFailed: 'Could not load projects',
+    openMatch: 'Enter to open',
+    projectOptions: 'Manage project “{name}”',
+    ahead: '{count} commits ahead',
+    behind: '{count} commits behind',
     sortName: 'By Name',
     sortBranch: 'By Branch',
   },
@@ -6191,6 +6218,9 @@ export default {
     changesCount: 'Changed Files',
     hasUpdate: 'Update available',
     copyRemote: 'Copy remote URL',
+    // Version badge placeholder (P-20261208-2): tooltip while the mount-time
+    // silent fetch is self-healing
+    versionLoadingTip: 'Version info loading, retrying automatically',
     // Watch degraded badge (P-20261006-34): persistent visibility for a lasting
     // state; tooltip explains the shallow-scan boundary and recovery conditions
     // (auto/manual differ, hence two entries)
@@ -7751,7 +7781,7 @@ export default {
       migration: '迁移 换机 迁实例 配置包 全量包 轻装包 scpkg 口令信封 整机搬家 migration',
       notifications: '通知 桌面 提醒 声音 阈值 分类 免打扰 notification desktop notify sound threshold category test dnd',
       deploy: '远程部署 上传 发布 主机 deploy upload release host rsync',
-      monitor: '系统监控 监控 内存 堆 健康 运行时长 趋势 磁盘 空间 服务日志 运行日志 排障 monitor memory heap goroutine gc health uptime trend disk usage server log',
+      monitor: '系统监控 监控 内存 堆 常驻 健康 运行时长 趋势 磁盘 空间 整机内存 物理内存 服务日志 运行日志 排障 monitor memory heap health uptime trend disk usage resident machine rss server log',
       about: '关于 版本 构建 提交 平台 about version build commit platform',
       keymap: '快捷键 键位 改键 按键 绑定 快捷方式 终端键 编辑器键 书签键 字号 keymap shortcut key binding rebind hotkey terminal editor',
     },
@@ -7763,16 +7793,30 @@ export default {
     autoRefreshHint: 'Auto-refreshes every {sec}s. Watch memory trend for long sessions',
     heapAlloc: 'Heap (live)',
     heapAllocHint: 'Heap memory held by live objects after GC',
-    sysMem: 'Process Memory',
-    sysMemHint: 'Total memory requested from the OS by this process',
+    // Process RSS (P-20261212-1): replaces the misleading sysMem (MemStats.Sys
+    // reserved-from-OS total, mostly grows) — Sys value demoted to hover hint
+    rssMem: 'Process RSS',
+    rssMemHint: 'Resident set (RSS, incl. shared pages) is actual usage; total reserved from the OS {sys}, mostly grows and rarely returns',
+    rssPrivateHint: 'private commit {v} (Windows)',
     gcCount: 'GC Cycles',
     goroutines: 'Goroutines',
     uptime: 'Uptime',
     trendTitle: 'Memory Trend',
     trendHeap: 'Heap',
-    trendSys: 'Process',
+    trendRss: 'Process RSS',
     trendPeak: 'Peak {v}',
     trendEmpty: 'Collecting samples — trend available in ~20s',
+    // Machine memory (P-20261212-1): machine memory watermark card + watch notification templates
+    memory: {
+      title: 'Machine Memory',
+      hint: 'Whole-machine physical memory watermark: >80% yellow, >90% red; inside containers/WSL this is the host view, available semantics vary by platform',
+      notify: {
+        warn: 'Memory usage above 80%',
+        crit: 'Memory critical',
+        warnBody: 'used {pct}, free {free} (total {total})',
+        critBody: 'used {pct}, free {free} (total {total})',
+      },
+    },
     // Server logs (P-20261008-15): settings monitor pane, read-only view of the service's own run logs
     serverLog: {
       today: 'Today',
@@ -7799,6 +7843,20 @@ export default {
       diagPreviewFailed: 'Size preview failed (download started)',
       diagClientReportFailed: 'Browser snapshot upload failed — this bundle excludes the browser report (server-side evidence downloads as usual)',
       diagTerminalEventsFailed: 'Terminal events upload failed — this bundle excludes the terminal-event forensics (the bundle downloads as usual)',
+      // Export status honest feedback (P-20261223-2 S4): persistent queueing readout +
+      // poll lastRun for the real outcome; failures map errCode to i18n, the sanitized
+      // English short text is only a secondary detail line
+      diagWaitingRunning: 'Previous export still running ({n}s elapsed) — this one starts automatically when it finishes',
+      diagWaitingCooldown: 'Cooling down — this export starts in {n}s',
+      diagWaitTimeout: 'Timed out waiting for the previous export; this one was not started — please retry later',
+      diagExportStarting: 'Generating diagnostics bundle…',
+      diagExporting: 'Generating diagnostics bundle ({n}s elapsed)…',
+      diagDone: 'Diagnostics bundle generated ({size}, {seconds}s); if the browser did not start the download, check the download bar',
+      diagOutcomeUnknown: 'Could not confirm the export result — please check the browser download bar',
+      diagFailedPlan: 'Diagnostics export failed (collection planning error)',
+      diagFailedWrite: 'Diagnostics export failed (output write error)',
+      diagFailedClient: 'Diagnostics export interrupted (browser connection dropped)',
+      diagFailedUnknown: 'Diagnostics export failed',
       // Browser-side diagnostics (P-20261124-2 S1a⑤): local JSON download, never via server;
       // the same snapshot is uploaded on success; exporting diagnostics attaches its own
       // fresh snapshot automatically (P-20261127-1) — clicking this button first is not required

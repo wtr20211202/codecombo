@@ -8,8 +8,6 @@ import AddProjectModal from '../components/home/AddProjectDialog.vue'
 import PushDialog from '../components/layout/PushDialog.vue'
 import RemoveConfirmModal from '../components/layout/RemoveConfirmModal.vue'
 import RemoteConsoleView from './remote/RemoteConsoleView.vue'
-import ShareManagerView from './share/ShareManagerView.vue'
-import DashboardView from './dashboard/DashboardView.vue'
 import NotesView from './notes/NotesView.vue'
 import DshConsoleView from '../components/tools/DshConsoleView.vue'
 import CompareExperimentPanel from '../components/agent/CompareExperimentPanel.vue'
@@ -32,7 +30,7 @@ import HelpCenter from '../components/help/HelpCenter.vue'
 import EditorArea from '../components/layout/EditorArea.vue'
 import BottomPanel from '../components/layout/BottomPanel.vue'
 import SidePanel from '../components/layout/SidePanel.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from '../composables/useI18n'
 import { useLayoutShell } from '../composables/useLayoutShell'
@@ -42,6 +40,9 @@ import { useAgentTerminal } from '../composables/useAgentTerminal'
 import { useInstanceStore } from '../stores/instance'
 import { useTerminalStore } from '../stores/terminal'
 
+// 首次切入时才下载主区工具，之后仍由各自的 everOpened 开关保活。
+const ShareManagerView = defineAsyncComponent(() => import('./share/ShareManagerView.vue'))
+const DashboardView = defineAsyncComponent(() => import('./dashboard/DashboardView.vue'))
 const router = useRouter()
 const { t } = useI18n()
 const { narrow } = useNarrowLayout()
@@ -68,7 +69,7 @@ const {
   shareEverOpened, showShareManager,
   bottomPanelRef, bottomTab, showBottomPanel, bottomPanelHeight, bottomPanelMaximized,
   bottomPanelEditorMaximized, currentAheadBehind, startBottomResize,
-  remoteLoading, buildInfo, onSync, copyRemoteUrl,
+  remoteLoading, buildInfo, onSync, copyRemoteUrl, fetchBuildInfo,
   showCommandPalette, showQuickOpen, showProjectSearch, projectSearchSeed, projectSearchGlobSeed, showOutline,
   showBookmarkList, showTerminalHistorySearch, showTerminalOutputSearch, showTerminalPorts, showSelfCheck,
   paletteFiles, paletteFilesLoading, paletteFilesTruncated, paletteRemoteFiles, paletteCommands, outlineContent, currentFile,
@@ -305,6 +306,7 @@ watch(() => instanceStore.pendingSessionJump, (j) => {
         :remote-loading="remoteLoading"
         :build-info="buildInfo"
         @sync="onSync"
+        @retry-version="fetchBuildInfo"
         @copy-remote="copyRemoteUrl"
         @show-git="showBottomPanel = true; bottomTab = 'git'"
         @show-problems="showBottomPanel = true; bottomTab = 'problems'"

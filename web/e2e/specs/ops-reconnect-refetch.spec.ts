@@ -20,7 +20,11 @@ import { API_BASE } from '../../tests/api-base'
  * 常驻域（approvals/asks/notification/terminals），断言面与 ops 通道触发直接对齐。
  */
 
-const OPS_WS_PATTERN = /\/ws\/ops-channel$/
+// P-20261117-4 起握手 query 携带 browserId（URL 以 ?browserId=… 结尾）：纯 $
+// 锚定自此失配、routeWebSocket 不再截胡，断连窗口期广播直达页面、下方
+// toHaveCount(0) 必红——可选 query 段恢复截胡（本用例恒本机上下文，
+// 远程代理形态 /ws/proxy/<id>/ops-channel 不在此面）
+const OPS_WS_PATTERN = /\/ws\/ops-channel(\?.*)?$/
 
 async function unlockHeaders(request: APIRequestContext): Promise<Record<string, string>> {
   const res = await request.post(`${API_BASE}/api/lock/unlock`, {

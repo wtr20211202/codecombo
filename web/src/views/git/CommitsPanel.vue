@@ -87,10 +87,10 @@ const commitFilters = useCommitFilters({
   },
   refresh: fetchLog,
 })
-const { authorFilter, dateRange, dirPath, dirActive, filterParams, searchDirLog, clearDirLog } = commitFilters
+const { authorFilter, authorOptions, absorbAuthors, resetKnownAuthors, dateRange, dirPath, dirActive, filterParams, searchDirLog, clearDirLog } = commitFilters
 // 是否有生效中的过滤条件（区分「无提交」与「无匹配提交」空态文案）
 const hasFilterActive = computed(() =>
-  !!authorFilter.value.trim() || !!dateRange.value || !!searchQuery.value.trim())
+  authorFilter.value.length > 0 || !!dateRange.value || !!searchQuery.value.trim())
 
 // 空仓引导 CTA：切侧栏到变更面板创建第一个提交。无条件打开语义（区别于
 // 活动栏 changes 按钮的 toggle——已开再点会关），最大化面板覆盖侧栏时先
@@ -153,6 +153,7 @@ async function fetchLog() {
     const res: any = await logApi.getLog(projectStore.currentProjectId, params)
     if (seq !== fetchLogSeq) return // 迟到的响应：已有更新的查询，丢弃
     commits.value = (res.data || []).map(mapCommitRow)
+    absorbAuthors(commits.value) // 候选作者池增量并入（P-20261208-1）
     emptyRepo.value = !!res.emptyRepo
     hasMore.value = commits.value.length >= PAGE_SIZE
   } catch { /* 拦截器处理 */ }
@@ -162,12 +163,18 @@ async function fetchLog() {
 /** 滚动到底追加下一页；不足一页说明已到尽头，停止加载 */
 async function loadMore() {
   if (!projectStore.currentProjectId || loadingMore.value || !hasMore.value) return
+  // 序号守卫（P-20261208-1）：快速增删作者 tag 会触发 fetchLog 重查，在途翻页
+  // 晚到会把旧过滤条件的页面拼进新结果列表（与 fetchLog 迟到覆盖同型，故共用
+  // fetchLogSeq 单调计数）
+  const seq = ++fetchLogSeq
   loadingMore.value = true
   try {
     const params: any = { limit: PAGE_SIZE, skip: commits.value.length, ...filterParams() }
     if (internalBranch.value) params.branch = internalBranch.value
     const res: any = await logApi.getLog(projectStore.currentProjectId, params)
+    if (seq !== fetchLogSeq) return // 迟到的响应：期间有新查询，丢弃防旧页混入
     commits.value = commits.value.concat((res.data || []).map(mapCommitRow))
+    absorbAuthors(commits.value)
     hasMore.value = commits.value.length >= PAGE_SIZE && (res.data || []).length >= PAGE_SIZE
   } catch { /* 拦截器处理 */ }
   finally { loadingMore.value = false }
@@ -208,14 +215,31 @@ async function searchCommits() {
     const branch = (searchAllBranches.value || !internalBranch.value) ? undefined : internalBranch.value
     const res: any = await logApi.search(projectStore.currentProjectId, searchQuery.value, branch)
     // 搜索接口（--grep）不支持作者/时间参数，按当前过滤条件本地二次过滤
+    const rawRows = (res.data || [])
+    absorbAuthors(rawRows) // 吸收在过滤前：搜索态点选新见作者也能进候选池
     const fp = filterParams()
-    let rows = (res.data || [])
-    if (fp.author) rows = rows.filter((c: any) => (c.author || '').toLowerCase().includes(String(fp.author).toLowerCase()))
+    let rows = rawRows
+    // 作者多选 OR 并集（P-20261208-1）：双字段（作者名/邮箱）对齐 git --author
+    // 匹配「Author <Email>」组合头的语义，字面子串大小写不敏感
+    const authors = Array.isArray(fp.author) ? fp.author as string[] : (fp.author ? [String(fp.author)] : [])
+    if (authors.length > 0) {
+      rows = rows.filter((c: any) => authors.some(a => {
+        const needle = a.toLowerCase()
+        return (c.author || '').toLowerCase().includes(needle) || (c.email || '').toLowerCase().includes(needle)
+      }))
+    }
     if (fp.since) rows = rows.filter((c: any) => new Date(c.date) >= new Date(String(fp.since)))
     if (fp.until) rows = rows.filter((c: any) => new Date(c.date) <= new Date(`${String(fp.until)}T23:59:59`))
     commits.value = rows.map(mapCommitRow)
   } catch { /* 拦截器处理 */ }
   finally { loading.value = false }
+}
+
+// 作者筛选变更/清空统一触发（P-20261208-1 评审③）：搜索态改选作者走本地二次
+// 过滤（searchCommits），不得冲掉搜索词；非搜索态走服务端重查
+function onAuthorFilterChange() {
+  if (searchQuery.value.trim()) void searchCommits()
+  else void fetchLog()
 }
 
 // ============== 提交定位（blame 点击提交 id → 滚动选中） ==============
@@ -515,8 +539,17 @@ onMounted(async () => {
   fetchLog()
 })
 watch(() => projectStore.currentProjectId, async () => {
+  // 切项目：作者多选与候选池清空（作者名跨项目无意义，P-20261208-1）
+  authorFilter.value = []
+  resetKnownAuthors()
   await fetchBranchesAndTags()
   fetchLog()
+})
+
+// 切分支：候选作者池重置重建（各分支作者集不同），已选 tag 兜底保留——
+// n-select tag 态下选中值不依赖 options 也能渲染，重建后的新池照常增选
+watch(internalBranch, () => {
+  resetKnownAuthors()
 })
 
 // 宿主（GitPanel 侧栏刷新按钮）联动：远程新增分支/tag 后同步刷新本面板的
@@ -577,14 +610,20 @@ onBeforeUnmount(() => {
       >
         {{ t('commits.searchAllBranches') }}
       </n-checkbox>
-      <n-input
+      <n-select
         v-model:value="authorFilter"
-        :placeholder="t('log.filterAuthor')"
-        size="small"
+        :options="authorOptions"
+        multiple
+        filterable
+        tag
         clearable
-        style="width: 130px; flex-shrink: 0"
-        @keyup.enter="fetchLog"
-        @clear="fetchLog"
+        size="small"
+        :max-tag-count="1"
+        :consistent-menu-width="false"
+        style="width: 200px; flex-shrink: 0"
+        :placeholder="t('log.filterAuthor')"
+        data-testid="commits-author-filter"
+        @update:value="onAuthorFilterChange"
       />
       <n-date-picker
         v-model:value="dateRange"

@@ -81,10 +81,14 @@ const WS_SEGMENT_NAMES: Array<[RegExp, string]> = [
   [/(^|\/)ws\/deploy\/[^/?#]+/gi, '$1ws/deploy/:taskId'],
   [/(^|\/)ws\/clone\/[^/?#]+/gi, '$1ws/clone/:taskId'],
   // 远程实例经 /ws/proxy/<instanceId>/<资源>/<id> 转发：proxy 段已由
-  // sanitizeUrlPath 模板化，这里补尾部资源段（终端/项目通道）
+  // sanitizeUrlPath 模板化，这里补尾部资源段（终端/项目/部署/克隆通道——
+  // deploy/clone 两族 P-20261213-1 起也随实例走代理，缺行会让远程条目的
+  // 路径模板与本机形态不一致）
   [/(^|\/)proxy\/[^/?#]+\/terminal\/[^/?#]+/gi, '$1proxy/:instanceId/terminal/:id'],
   [/(^|\/)proxy\/[^/?#]+\/remote-terminal\/[^/?#]+/gi, '$1proxy/:instanceId/remote-terminal/:id'],
   [/(^|\/)proxy\/[^/?#]+\/projects\/[^/?#]+/gi, '$1proxy/:instanceId/projects/:projectId'],
+  [/(^|\/)proxy\/[^/?#]+\/deploy\/[^/?#]+/gi, '$1proxy/:instanceId/deploy/:taskId'],
+  [/(^|\/)proxy\/[^/?#]+\/clone\/[^/?#]+/gi, '$1proxy/:instanceId/clone/:taskId'],
 ]
 
 /** WebSocket URL → 诊断用路径模板（协议/主机/query 一律剥离） */

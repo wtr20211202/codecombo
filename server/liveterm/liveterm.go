@@ -7,13 +7,21 @@
 // 严格只读契约：对会话只挂 OnOutput 输出 tap（recording 同款挂点），绝不触碰
 // WriteInput/Resize——访客侧不存在任何输入通道。生命周期：
 //
-//	分享创建      → Wire(token, sessionID, unfiltered)（tap 即刻接上，尾流从创建时刻累积）
-//	访客订阅      → Subscribe（先收尾流快照再接实时；单 token 并发访客 ≤ MaxGuests）
+//	分享创建      → Wire(token, sessionID, unfiltered)（tap 即刻接上，2000 行
+//	                  播种进尾流；P-20261216-2 起职责收窄为已终结馈线的收场
+//	                  重放与取数失败回落）
+//	访客订阅      → Subscribe（订阅时重播种：存活馈线现场重取整段历史做种子
+//	                  ——native 整段环形缓冲+偏移对齐 / tmux 渲染态全史；
+//	                  尾流只作回落；单 token 并发访客 ≤ MaxGuests）
 //	会话关闭/撤销  → reconcile（terminal.AddOnChange 对账）/ Unwire → 馈线终结
 //	记录过期      → Prune（过期清理巡检按存活 token 集收口）→ 馈线终结
 //
-// 锁纪律：hub.mu 只护 feeds map；feed.mu 护遮蔽器状态 + 尾流 + 订阅表，tap 回调
-// （readLoop 单 goroutine）与订阅/终结路径竞争——与 recording.Manager 同款两级锁。
+// 锁纪律：hub.mu 只护 feeds map；feed.mu 护会话引用 + 尾流 + 订阅表，tap 回调
+// （readLoop 单 goroutine）与订阅/终结路径竞争——与 recording.Manager 同款两级
+// 锁；feed.maskMu 护馈线自身遮蔽器状态（P-20261216-2：onOutput 的 Write 与
+// end 的 Flush 原先一个锁外一个锁内的存量数据竞争收口，两处均为最内层锁）。
+// 订阅重播种的取数与种子遮蔽全程锁外（tmux 三次 exec / 环读取持 feed.mu 即
+// 阻塞 PTY readLoop 热路径）；种子遮蔽用全新掩码器，不与馈线自身掩码器共享状态。
 package liveterm
 
 import (
@@ -30,20 +38,32 @@ import (
 // 当公开直播平台放大出口带宽
 const MaxGuestsPerToken = 5
 
-// maxTailBytes 尾流缓冲上限（字节）：快照只是「接上直播前的最近画面」，够
-// 铺满数屏即可（服务端 CaptureScrollback 播种同样裁到此限）；有界是内存红线。
-// P-20261124-3 S2：128KB→512KB——用户复报「分享终端可查看的历史非常少」，接入前
-// 历史只有 128KB（约 2~3 屏），512KB 覆盖 120×60 栅格约 10~15 屏（视输出密度），
-// 配合访客侧 xterm scrollback（SC_TERM_SCROLLBACK=20000）与历史模式兜底。内存账：
-// 每馈线 ≤512KB（馈线数=活跃直播分享数）；订阅时逐访客拷一份快照（Subscribe 内
-// append 复制），单 token 并发上限 MaxGuestsPerToken=5 → 瞬时 ≤3MB/token
-//（馈线 0.5MB + 5 份快照 2.5MB），订阅断开即释放；不上探 1MB 是为「多分享并行 +
-// 弱机」留余量
+// maxTailBytes 尾流缓冲上限（字节）：P-20261124-3 自 128KB 提升——512KB 覆盖
+// 120×60 栅格约 10~15 屏。P-20261216-2 起职责收窄：订阅种子改为订阅时重播种
+// （整段历史），尾流只剩两个角色——已终结馈线的收场重放、取数为空时的回落
+// （均=原行为不劣化），wire 时刻播种照旧先进尾流。内存红线不变：每馈线稳态
+// ≤512KB（馈线数=活跃直播分享数）；回落路径逐访客拷一份快照，单 token 并发
+// 上限 MaxGuestsPerToken=5 → 瞬时 ≤3MB/token，订阅断开即释放
 const maxTailBytes = 512 << 10
 
-// seedScrollbackLines 订阅播种时回看的 scrollback 行数（与跨会话输出检索
-// 同一档位）：遮蔽器按序处理播种+实时流，行数只影响首屏铺多少历史
+// seedScrollbackLines wire 时刻播种的 scrollback 行数（与跨会话输出检索同一
+// 档位）：P-20261216-2 起只服务尾流回落份，访客实际首屏来自订阅时重播种
+// （seedFor(sess, 0) 整段）
 const seedScrollbackLines = 2000
+
+// maxSeedBytes 订阅重播种的种子字节预算（P-20261216-2 S3）：覆盖默认设置下
+// 两后端全量（native 环 20000 行×80B≈1.6MB；tmux history-limit 20000 行带
+// SGR 约 2~4MB），设置调大后 native 至 8MB、tmux 至 min(设置行数, 8MB)。
+// 超预算在合成/灌掩码器之前自头部按行边界裁历史区（可视屏与光标结构不受伤；
+// 弃「cols×rows×64B 可视屏上界」估法——Size() 从未 resize 时返回 0 值）。
+// 内存账：种子只在订阅响应生命周期内驻留（单订阅一份，≤8MB 原始 ≈10.7MB
+// base64 流式写出），馈线稳态不变；wire 时刻播种不经此预算（尾流自有 512KB 上限）
+const maxSeedBytes = 8 << 20
+
+// reseedAttempts 订阅重播种的馈线身份重验上限（P-20261216-2 S1③）：取数期间
+// 馈线被模式不符替换即按新馈线重来；耗尽即以当前馈线的保留尾流登记
+// （fail-closed，=现状语义——种子的遮蔽归属以最终登记的那条馈线为准）
+const reseedAttempts = 3
 
 // ErrTooManyGuests 单 token 并发访客超限（SSE 端点据此回 429）
 var ErrTooManyGuests = errors.New("liveterm: too many guests for this share")
@@ -52,18 +72,31 @@ var ErrTooManyGuests = errors.New("liveterm: too many guests for this share")
 type LiveSession interface {
 	// OnOutput 注册输出 tap，返回注销函数（严格只读源）
 	OnOutput(handler func(data []byte)) (unregister func())
-	// CaptureScrollback 回看历史（订阅播种；tmux capture-pane / native 环形缓冲）
+	// CaptureScrollback 回看历史（wire 播种与回落；tmux capture-pane / native 环形缓冲）
 	CaptureScrollback(maxLines int) ([]byte, error)
 	// AttachReplay attach 链语义种子合成（P-20261207-1）：tmux 会话返回
 	// 历史+可视屏线性 CRLF+真实光标 CUP 的标准 VT 字节；native 返回
 	// terminal.ErrAttachReplayUnsupported（seedFor 据此回落 CaptureScrollback——
-	// 环形缓冲原始 \r\n 字节本就线性正确）。合成形态见 terminal.ComposeAttachSeed
-	AttachReplay(maxLines int) ([]byte, error)
+	// 环形缓冲原始 \r\n 字节本就线性正确）。合成形态见 terminal.ComposeAttachSeed。
+	// historyBudget = 历史区字节预算（P-20261216-2 S3，0=不裁）
+	AttachReplay(maxLines, historyBudget int) ([]byte, error)
 	// Size 会话当前终端尺寸（SSE hello 帧供访客页初始化 xterm 网格）
 	Size() (cols, rows uint16)
 	// DisplayName 会话当前显示名（P-20261118-9：SSE rename 帧源——主人侧改名
 	// 后访客页标题跟随；实时读会话，语义与 Size 的实时读对齐）
 	DisplayName() string
+}
+
+// offsetHistoryReader native 环形缓冲订阅取数的可选能力面（*terminal.Session
+// 结构性满足；测试桩可不实现——回落 seedFor 整段快照，无偏移对齐）。
+// P-20261216-2 S1②：订阅重播种经 SnapshotReader(0) 流式取整段并记快照终点 E，
+// 消除「已写环、未派发」在途块在种子与实时投递中的重复方向
+type offsetHistoryReader interface {
+	// SnapshotReader 环形缓冲分段读取器（maxLines<=0 全部；tmux/无环返回 nil）
+	SnapshotReader(maxLines int) *terminal.ScrollbackReader
+	// StreamOffset 环形缓冲在位时返回当前写入偏移（readLoop 单写者在其回调内
+	// 读取即当前块终点）；tmux/无环返回 false
+	StreamOffset() (uint64, bool)
 }
 
 // 会话解析：默认走 terminal.DefaultManager（recording 同款先例）；测试经
@@ -103,12 +136,15 @@ func lookupSession(id string) LiveSession {
 	return fn(id)
 }
 
-// Subscription 一路访客订阅：尾流快照 + 实时通道 + 终结信号。
-// 实时通道里是遮蔽后字节（同一 slice 广播给全部订阅者，只读约定——消费方
-// 不得改写）；通道满 = 消费方过慢，直接关闭该路订阅（EventSource 自动重连
-// 后重收尾流快照，天然对账），绝不阻塞 readLoop 热路径
+// Subscription 一路访客订阅：种子快照 + 实时通道 + 终结信号。
+// Tail 自 P-20261216-2 起是订阅时重播种的整段历史（native 整段环形缓冲+偏移
+// 对齐 / tmux 渲染态全史，≤maxSeedBytes），不再只是馈线尾流拷贝——已终结馈线
+// 与取数为空时回落尾流（=原行为）。实时通道里是遮蔽后字节（同一 slice 广播
+// 给全部订阅者，只读约定——消费方不得改写）；通道满 = 消费方过慢，直接关闭
+// 该路订阅（访客页收到 end 帧即呈现「已结束」、EventSource 不自动重连，
+// 刷新页面重走订阅重播种对账），绝不阻塞 readLoop 热路径
 type Subscription interface {
-	// Tail 订阅点之前的遮蔽尾流快照（独立拷贝）
+	// Tail 订阅点之前的种子快照（订阅时重播种的整段历史；独立拷贝）
 	Tail() []byte
 	// Live 订阅点之后的实时遮蔽字节（馈线终结后通道保持开启，以 Done 为准）
 	Live() <-chan []byte
@@ -154,6 +190,11 @@ type sub struct {
 	ch       chan []byte
 	done     chan struct{}
 	closeSub sync.Once
+	// skipUntil 偏移对齐阈值（P-20261216-2 S1②）：订阅种子经整段快照取数时
+	// 记录的快照终点 E（环形缓冲绝对偏移）——onOutput 派发时读环写入偏移即
+	// 当前块终点，终点 ≤E 的块对该订阅跳过（已在种子内），确定性消除重复方向。
+	// 0 = 未启用（tmux/无偏移面/回落语义——无块可跳，退化为接受取数窗口）
+	skipUntil uint64
 }
 
 func (s *sub) finish() { s.closeSub.Do(func() { close(s.done) }) }
@@ -169,8 +210,12 @@ type feed struct {
 	sess LiveSession
 	// mask 流式遮蔽器；nil = 未过滤馈线（P-20261106-9：分享创建时显式关闭
 	// 源头遮蔽，字节原样转发）。构造期定死、终身不变——遮蔽模式切换只能
-	// 经整条馈线替换（Wire 模式不符即重建），不存在运行中翻转
+	// 经整条馈线替换（Wire 模式不符即重建），不存在运行中翻转。
+	// 并发纪律（P-20261216-2 S2③）：Write（onOutput 路径）与 Flush（end 路径）
+	// 经 maskMu 收口——原先 Write 锁外 / Flush 持 f.mu 的存量数据竞争；maskMu
+	// 是最内层锁（其上不再取其他锁），与 f.mu 无锁序反转
 	mask   *mask.Masker
+	maskMu sync.Mutex
 	tail   []byte
 	subs   map[*sub]struct{}
 	cancel func() // tap 注销（终结路径调用）
@@ -219,14 +264,44 @@ func (f *feed) name() string {
 	return nameAt
 }
 
-// filter 遮蔽层：遮蔽馈线走流式 Masker；未过滤馈线原样转发但必须拷贝——
-// tap 回调的 data 归 readLoop 复用缓冲所有，尾流与扇出要长期持有（Masker.Write
-// 的返回值本就是独立拷贝，两分支持有语义一致）
+// filterChunkBytes 遮蔽灌入分片上限（P-20261216-2 S2①）：Masker.Write 单次
+// 入参是二次方耗时——整段并入 hold 后逐字节 drop(1) 整段前移（4KB 0.21ms、
+// 512KB 3.41s、2MB 57.4s），按 ≤4KB 分片灌入即线性（2MB 约 119ms）；分片无关
+// 性由 mask.TestMasker_ByteByByteEqualsWhole 钉死（多片拼接=单片整段）。不修则
+// 每次订阅重播种 8MB 种子要 33 秒级纯 CPU，且 Subscribe 先于 SSE 响应头写出，
+// 访客连响应头都收不到
+const filterChunkBytes = 4 << 10
+
+// filterMasked 把整段 data 按 ≤filterChunkBytes 分片灌进掩码器并拼成单块输出
+// （wire 播种、实时路径、订阅种子同一出口）。掩码器是字节流状态机，多次 Write
+// 的拼接输出与单次 Write 逐字节等价（滞留状态跨 Write 携带，均不 Flush）
+func filterMasked(m *mask.Masker, data []byte) []byte {
+	if len(data) <= filterChunkBytes {
+		return m.Write(data)
+	}
+	var out []byte
+	for off := 0; off < len(data); off += filterChunkBytes {
+		end := off + filterChunkBytes
+		if end > len(data) {
+			end = len(data)
+		}
+		out = append(out, m.Write(data[off:end])...)
+	}
+	return out
+}
+
+// filter 实时热路径遮蔽层：遮蔽馈线走自身流式 Masker（状态跨块连续，分片灌入
+// 防二次方回潮）；未过滤馈线原样转发但必须拷贝——tap 回调的 data 归 readLoop
+// 复用缓冲所有，尾流与扇出要长期持有（Masker.Write 的返回值本就是独立拷贝，
+// 两分支持有语义一致）
 func (f *feed) filter(data []byte) []byte {
 	if f.mask == nil {
 		return append([]byte(nil), data...)
 	}
-	return f.mask.Write(data)
+	f.maskMu.Lock()
+	out := filterMasked(f.mask, data)
+	f.maskMu.Unlock()
+	return out
 }
 
 // end 馈线终结：放行遮蔽器滞留字节、断开全部订阅者、注销 tap。幂等
@@ -241,7 +316,12 @@ func (f *feed) end() {
 	f.sess = nil // 释放会话引用：终结后尺寸回落接线时刻值，不再读已关闭会话
 	var tail []byte
 	if f.mask != nil {
+		// Flush 与 onOutput 的 Write 经 maskMu 互斥（P-20261216-2 S2③：原先
+		// Write 锁外、Flush 锁内的存量数据竞争收口）。f.mu→maskMu 嵌套无反转：
+		// maskMu 是最内层锁，onOutput 只单持 maskMu，无 maskMu→f.mu 路径
+		f.maskMu.Lock()
 		tail = f.mask.Flush() // 值态滞留补出 ***，扫描态滞留原样放行
+		f.maskMu.Unlock()
 	}
 	f.appendTail(tail)
 	subs := make([]*sub, 0, len(f.subs))
@@ -289,7 +369,12 @@ func (f *feed) deliver(s *sub, data []byte) {
 
 // onOutput tap 热路径：遮蔽 → 尾流 → 扇出（readLoop 单 goroutine 调用，
 // 与 recording.activeRec.onOutput 同款纪律）。未过滤馈线的 filter 只是一次
-// 等长拷贝（与遮蔽路径的输出分配同量级），热路径无额外开销
+// 等长拷贝（与遮蔽路径的输出分配同量级），热路径无额外开销。
+// P-20261216-2 S1② 偏移对齐：派发时读环写入偏移即当前块终点（readLoop 单
+// 写者此刻阻塞在本回调内），终点 ≤ 订阅 skipUntil（其种子快照已含该块）的
+// 订阅跳过——环写入（先）与派发（后）之间的在途块不再重复出现在「种子+实时」
+// 拼接里。环偏移读取在锁外（会话锁序循 SnapshotReader：f.mu 内取引用、读数
+// 在 f.mu 外）
 func (f *feed) onOutput(data []byte) {
 	masked := f.filter(data)
 	if len(masked) == 0 {
@@ -305,8 +390,24 @@ func (f *feed) onOutput(data []byte) {
 	for s := range f.subs {
 		subs = append(subs, s)
 	}
+	sess := f.sess
 	f.mu.Unlock()
+
+	// 块终点偏移：仅当订阅用了偏移对齐（存在 skipUntil>0 的订阅）才值得读
+	// 一次会话锁——纯内存读，热路径量级可忽略
+	blockEnd, hasOff := uint64(0), false
 	for _, s := range subs {
+		if s.skipUntil > 0 {
+			if os, ok := sess.(offsetHistoryReader); ok {
+				blockEnd, hasOff = os.StreamOffset()
+			}
+			break
+		}
+	}
+	for _, s := range subs {
+		if hasOff && s.skipUntil > 0 && blockEnd <= s.skipUntil {
+			continue // 该块已在此订阅的种子快照内：跳过（消除重复方向）
+		}
 		f.deliver(s, masked)
 	}
 }
@@ -402,8 +503,10 @@ func (h *Hub) wire(token, sessionID string, unfiltered bool) *feed {
 	}
 	// tap 注册在播种之后：播种（遮蔽化的 attach 链种子；未过滤馈线原样）
 	// 先进尾流，实时字节自注册起接续——种子在前、直播在后，时序与终端真实
-	// 输出一致。注册与播种之间的极窄窗口丢字节属可接受 MVP 误差（重连重播种自愈）
-	if seed := seedFor(sess, seedScrollbackLines); len(seed) > 0 {
+	// 输出一致。注册与播种之间的极窄窗口丢字节属可接受 MVP 误差（订阅重播种
+	// 自愈）。P-20261216-2 起此播种只服务尾流回落份，访客首屏来自 Subscribe
+	// 的订阅时重播种
+	if seed := seedFor(sess, seedScrollbackLines, maxSeedBytes); len(seed) > 0 {
 		f.mu.Lock()
 		f.appendTail(f.filter(seed))
 		f.mu.Unlock()
@@ -465,12 +568,95 @@ func (h *Hub) Prune(keep map[string]bool) int {
 	return len(stale)
 }
 
-// Subscribe 为访客开一路只读订阅：先记订阅点（快照覆盖此前、实时通道覆盖
-// 此后，同一把锁内无重叠无缝隙），再发尾流快照。单 token 并发访客超上限
-// 返回 ErrTooManyGuests。馈线不存在或遮蔽模式与记录不符时惰性 Wire（轮换
-// 新 token 首访 / 服务重启后的存量短链 / 陈旧馈线替换三路都落到这里）；
+// Subscribe 为访客开一路只读订阅：订阅时重播种（P-20261216-2 S1）——存活馈线
+// 现场重取整段历史做种子（取数与种子遮蔽全程锁外），登记后实时通道自订阅点
+// 接续（偏移对齐消除在途块重复；tmux 无偏移面，接受毫秒级取数窗口）。馈线
+// 已终结或取数为空时回落登记时刻的保留尾流拷贝（同临界区内取，零缝，=现状
+// 行为不劣化）。单 token 并发访客超上限返回 ErrTooManyGuests（首判前置到取数
+// 之前，不为被拒访客白跑 exec）。馈线不存在或遮蔽模式与记录不符时惰性 Wire
+// （轮换新 token 首访 / 服务重启后的存量短链 / 陈旧馈线替换三路都落到这里）；
 // unfiltered 取访客命中的分享记录（记录是遮蔽配置的单一事实源）
 func (h *Hub) Subscribe(token, sessionID string, unfiltered bool) (Subscription, error) {
+	for attempt := 0; ; attempt++ {
+		h.mu.Lock()
+		f := h.feeds[token]
+		if f == nil || f.unfiltered() != unfiltered {
+			h.mu.Unlock()
+			f = h.wire(token, sessionID, unfiltered)
+			h.mu.Lock()
+		}
+		// 访客上限首判前置（取数之前）：超限仍 429，不为被拒访客白跑整段取数
+		f.mu.Lock()
+		if !f.ended && len(f.subs) >= MaxGuestsPerToken {
+			f.mu.Unlock()
+			h.mu.Unlock()
+			return nil, ErrTooManyGuests
+		}
+		f.mu.Unlock()
+		h.mu.Unlock()
+
+		// 取数在锁外：tmux 三次 exec / 环读取不得持 h.mu/f.mu（onOutput 热路径
+		// 取 f.mu，持锁取数即阻塞 PTY readLoop）。种子的遮蔽按本次取数所对馈线
+		// 的模式生效；登记重验若发现馈线已被替换则整份弃掉重来（遮蔽归属以
+		// 最终登记的馈线为准）
+		seed, skipUntil := f.reseed()
+
+		h.mu.Lock()
+		if cur := h.feeds[token]; cur != f {
+			// 取数期间馈线被替换（模式不符 Wire / Unwire 竞争）：至多重试
+			// reseedAttempts 次，耗尽即以当前馈线保留尾流登记（fail-closed，
+			// =现状语义——绝不把按旧馈线模式遮蔽的种子交给新馈线的订阅）
+			h.mu.Unlock()
+			if attempt+1 >= reseedAttempts || cur == nil {
+				return h.subscribeFallback(token, sessionID, unfiltered)
+			}
+			continue
+		}
+
+		// 登记临界区（h.mu→f.mu 既有锁序）：种子覆盖此前、实时通道覆盖此后。
+		// 重验访客上限（取数窗口内其他访客可能已占满名额）与 ended
+		f.mu.Lock()
+		if !f.ended && len(f.subs) >= MaxGuestsPerToken {
+			f.mu.Unlock()
+			h.mu.Unlock()
+			return nil, ErrTooManyGuests
+		}
+		s := &sub{ch: make(chan []byte, 256), done: make(chan struct{}), skipUntil: skipUntil}
+		tail := seed
+		ended := f.ended
+		if ended || len(seed) == 0 {
+			// 已终结馈线 / 取数为空（tmux 取数面真失败 / native 新会话环空）：
+			// 回落登记时刻的保留尾流拷贝（同临界区内取，零缝）
+			tail = append([]byte(nil), f.tail...)
+		}
+		if !ended {
+			f.subs[s] = struct{}{}
+		}
+		f.mu.Unlock()
+		h.mu.Unlock()
+
+		return &subscription{
+			tail:  tail,
+			live:  s.ch,
+			done:  s.done,
+			ended: ended,
+			// 实时尺寸（P-20261107-4）/实时显示名（P-20261118-9）：不在订阅时刻
+			// 定格——SSE 端点按此下发 resize/rename 帧
+			size: f.size,
+			name: f.name,
+			rele: func() {
+				f.mu.Lock()
+				delete(f.subs, s)
+				f.mu.Unlock()
+				s.finish()
+			},
+		}, nil
+	}
+}
+
+// subscribeFallback 重试耗尽 / 馈线表已无该 token 的收场登记：以当前馈线（不
+// 在则惰性 Wire 一条）的保留尾流登记，零取数零种子（=P-20261216-2 之前的语义）
+func (h *Hub) subscribeFallback(token, sessionID string, unfiltered bool) (Subscription, error) {
 	h.mu.Lock()
 	f := h.feeds[token]
 	if f == nil || f.unfiltered() != unfiltered {
@@ -478,8 +664,6 @@ func (h *Hub) Subscribe(token, sessionID string, unfiltered bool) (Subscription,
 		f = h.wire(token, sessionID, unfiltered)
 		h.mu.Lock()
 	}
-	// 订阅点登记与并发计数同锁（f.mu 护 subs 表）：快照覆盖此前、实时通道
-	// 覆盖此后，同一临界区内无重叠无缝隙
 	f.mu.Lock()
 	if !f.ended && len(f.subs) >= MaxGuestsPerToken {
 		f.mu.Unlock()
@@ -494,16 +678,13 @@ func (h *Hub) Subscribe(token, sessionID string, unfiltered bool) (Subscription,
 	}
 	f.mu.Unlock()
 	h.mu.Unlock()
-
 	return &subscription{
 		tail:  tail,
 		live:  s.ch,
 		done:  s.done,
 		ended: ended,
-		// 实时尺寸（P-20261107-4）/实时显示名（P-20261118-9）：不在订阅时刻
-		// 定格——SSE 端点按此下发 resize/rename 帧
-		size: f.size,
-		name: f.name,
+		size:  f.size,
+		name:  f.name,
 		rele: func() {
 			f.mu.Lock()
 			delete(f.subs, s)

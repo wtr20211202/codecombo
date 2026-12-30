@@ -3,30 +3,40 @@ import { ref, computed, watch, nextTick } from 'vue'
 import {
   NButton, NIcon, NInput, NEmpty, NSpin, NDropdown, useMessage,
 } from 'naive-ui'
+import type { DropdownMixedOption } from 'naive-ui/es/dropdown/src/interface'
 import {
   SearchOutline, AddOutline, FolderOutline, ChevronDownOutline, CopyOutline,
   EllipsisHorizontalOutline, ArrowRedoOutline,
 } from '@vicons/ionicons5'
 import { useI18n } from '../../composables/useI18n'
 import { useLockStore } from '../../stores/lock'
+import { useLayoutLockStore } from '../../stores/layoutLock'
 import { useRemoteHostStore } from '../../stores/remoteHost'
 import { useHostStatus } from '../../composables/useHostStatus'
 import { useRemoteOpsStore } from '../../stores/remoteOps'
 import { remoteHostApi, type RemoteHost } from '../../api/client'
 import { confirmDialog, promptDialog } from '../../composables/useDialog'
+import { moveAt, moveBefore, normalizeRootOrder, REMOTE_HOST_DND_MIME, REMOTE_GROUP_DND_MIME } from '../../utils/remoteTreeOrder'
 import RemoteHostCard from './RemoteHostCard.vue'
 
 /**
  * 远程主机列表（XShell 式会话管理器侧栏）：
- * - 目录分组：新建/重命名/删除目录；主机拖拽或右键「移动到」在目录间移动
+ * - 目录分组：新建/重命名/删除/上下移（⋯ 菜单与拖拽落位两通道，P-20261216-1）；
+ *   主机拖拽或右键「移动到」在目录间移动
+ * - 排序（P-20261216-1）：分组序=groups 数组序（上下移/组头拖拽=移到目标组之前）；
+ *   组内序=hostIds（上下移/卡间拖拽=插入目标之前）；根级序=uiState.remoteConsole
+ *   .rootOrder 有序表（未收录按 store 序排尾，首次操作归一写回，语义照
+ *   agentTerminal.projectOrder）——rootOrder 经 update:rootOrder 上报宿主落盘
+ *   （子组件直写 uiState 会绕过视图侧场景回声门禁）
  * - 复制/粘贴主机：服务端 duplicate 复制凭据（含密码/PEM），粘贴生成副本
  * - 主机卡片（P-20261030-3 单行紧凑终态）：点击开编辑弹窗（详情唯一入口）；
  *   开终端/文件管理走 hover 快捷钮；… 菜单：新终端 / 诊断 / 远程执行 /
- *   Git 对照 / 移动到 / 复制 / 编辑 / 测试 / 删除
+ *   Git 对照 / 上移 / 下移 / 移动到 / 复制 / 编辑 / 测试 / 删除
  * - 全部重测（P-20261006-3）：工具条一键逐台触发既有测试连接（并发钳在 store），
  *   进行中逐台脉冲徽章 + 完成 toast 汇总（30s 探测周期外的手动全量触发）
- * 分组结构由宿主持有并持久化（uiState.remoteConsole.groups），本组件经
- * update:groups 上报变更；开终端/增删改主机经事件外抛（编辑弹窗在宿主）。
+ * 分组结构与根级序由宿主持有并持久化（uiState.remoteConsole.groups/rootOrder），
+ * 本组件经 update:groups / update:rootOrder 上报变更；开终端/增删改主机经事件
+ * 外抛（编辑弹窗在宿主）。
  */
 export interface RemoteGroup {
   id: string
@@ -36,6 +46,9 @@ export interface RemoteGroup {
 
 const props = defineProps<{
   groups: RemoteGroup[]
+  /** 根级主机展示序（P-20261216-1）：宿主持有的 uiState.remoteConsole.rootOrder，
+   *  缺省/缺键 = store 自然序（normalizeRootOrder 读端兜底） */
+  rootOrder?: string[]
   creating: Record<string, boolean>
   booting?: boolean
   /** 侧栏宽度 px（P-20261106-5 可调，宿主经 SidebarResizer 持值与记忆；缺省 320 = P-20261111-7 S2 提升后默认，与宿主 HOST_LIST_W_DEFAULT 同值） */
@@ -47,6 +60,7 @@ const emit = defineEmits<{
   (e: 'add-host'): void
   (e: 'manage-host', payload: { hostId: string; key: 'edit' | 'test' | 'delete' | 'files' }): void
   (e: 'update:groups', groups: RemoteGroup[]): void
+  (e: 'update:rootOrder', ids: string[]): void
 }>()
 
 const { t } = useI18n()
@@ -55,6 +69,7 @@ const message = useMessage()
 const remoteHostStore = useRemoteHostStore()
 const remoteOps = useRemoteOpsStore()
 const lockStore = useLockStore()
+const layoutLock = useLayoutLockStore()
 const { statusMap, refresh: refreshHostStatus } = useHostStatus()
 
 const searchQuery = ref('')
@@ -62,8 +77,10 @@ const searchQuery = ref('')
 const collapsed = ref(new Set<string>())
 // 复制剪贴板（内存）：待粘贴的主机 id
 const copiedHostId = ref('')
-// 拖拽中的主机 id
+// 拖拽源（内存）：主机 id 与分组 id 并存区分（互斥进行中）；组头 hover 高亮
 let dragHostId = ''
+let dragGroupId = ''
+const dragOverGroupHeadId = ref('')
 
 const hosts = computed(() => remoteHostStore.hosts)
 
@@ -89,8 +106,25 @@ function hostsIn(group: RemoteGroup) {
 
 const rootHosts = computed(() => {
   const grouped = new Set(props.groups.flatMap(g => g.hostIds))
-  return filteredHosts.value.filter(h => !grouped.has(h.id))
+  const roots = filteredHosts.value.filter(h => !grouped.has(h.id))
+  // rootOrder 生效唯一派生点（P-20261216-1）：已收录按序在前 + 未收录自然序补尾，
+  // 残留 id（删主机/移组）由归一剔除；键盘导航 navRows 随本表自动跟随
+  const order = normalizeRootOrder(props.rootOrder ?? [], roots.map(h => h.id))
+  const byId = new Map(roots.map(h => [h.id, h]))
+  return order.map(id => byId.get(id)).filter((h): h is RemoteHost => !!h)
 })
+
+/** 根级主机全量序（操作面）：hostIds 归一——搜索过滤只影响显示层（rootHosts），
+ *  上下移/落位一律在全量序中移动（「在全量序中移动」不变式） */
+function normalizedRootIds(): string[] {
+  const grouped = new Set(props.groups.flatMap(g => g.hostIds))
+  const all = hosts.value.filter(h => !grouped.has(h.id)).map(h => h.id)
+  return normalizeRootOrder(props.rootOrder ?? [], all)
+}
+
+function setRootOrder(next: string[]) {
+  emit('update:rootOrder', next)
+}
 
 function hostById(id: string) {
   return hosts.value.find(h => h.id === id)
@@ -172,15 +206,131 @@ function copyHost(id: string) {
   message.success(t('remoteConsole.copied'))
 }
 
-// ============== 拖拽 ==============
+// ============== 拖拽（主机卡落位 + 分组头排序，P-20261216-1） ==============
+// 源类型经自报 MIME 精确认领（REMOTE_HOST_DND_MIME / REMOTE_GROUP_DND_MIME）：
+// 主机源只在组区/树根/主机卡间落位，组源只在组头间排序（组不进组）。
+// drop 契约（useAgentSidebarDnd 同款）：认领即先清源再变更——事件冒泡到外层
+// 落点（.host-group/.host-tree）时源已空=幂等无害；拖拽中断由 dragend 兜底清理
 
 function onDragStart(payload: { hostId: string; event: DragEvent }) {
+  // 布局锁定（P-20261003-180）：主机重排统一短路（同视图 tab 拖拽已有，主机拖拽补齐）
+  if (layoutLock.interceptDrag(payload.event)) return
   dragHostId = payload.hostId
-  if (payload.event.dataTransfer) payload.event.dataTransfer.effectAllowed = 'move'
+  if (payload.event.dataTransfer) {
+    payload.event.dataTransfer.effectAllowed = 'move'
+    payload.event.dataTransfer.setData(REMOTE_HOST_DND_MIME, payload.hostId)
+    // Firefox 等需要 setData 才会启动拖拽（RemoteConsoleSessions 同注）
+    payload.event.dataTransfer.setData('text/plain', payload.hostId)
+  }
 }
-function onDropTo(groupId: string | null) {
-  if (dragHostId) moveToGroup(dragHostId, groupId)
+
+function onGroupDragStart(g: RemoteGroup, e: DragEvent) {
+  // 布局锁定：分组重排拖拽统一短路（误拖会静默改写 uiState 持久的分组序，属锁定保护面）
+  if (layoutLock.interceptDrag(e)) return
+  dragGroupId = g.id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData(REMOTE_GROUP_DND_MIME, g.id)
+    e.dataTransfer.setData('text/plain', g.id)
+  }
+}
+
+/** 拖拽中断/落定兜底清理（dragend 在任何结局都会触发） */
+function endDrop() {
   dragHostId = ''
+  dragGroupId = ''
+  dragOverGroupHeadId.value = ''
+}
+
+/** 树根区 dragover：仅主机源可落（组源不提供落点——组不进组） */
+function onTreeDragOver(e: DragEvent) {
+  if (!e.dataTransfer?.types.includes(REMOTE_HOST_DND_MIME)) return
+  e.preventDefault()
+}
+
+/** 组区 dragover：仅主机源可落（追加组尾；组源排序走组头落点） */
+function onGroupAreaDragOver(e: DragEvent) {
+  onTreeDragOver(e)
+}
+
+/** 组头 dragover：仅组源可落（主机源落到组头=组区落点承接，冒泡交 .host-group） */
+function onGroupHeadDragOver(g: RemoteGroup, e: DragEvent) {
+  if (!dragGroupId || dragGroupId === g.id) return
+  if (!e.dataTransfer?.types.includes(REMOTE_GROUP_DND_MIME)) return
+  e.preventDefault()
+  dragOverGroupHeadId.value = g.id
+}
+
+function onGroupHeadDragLeave(g: RemoteGroup) {
+  if (dragOverGroupHeadId.value === g.id) dragOverGroupHeadId.value = ''
+}
+
+/** 组头 drop：拖到目标组头 = 移到目标组之前（useAgentSidebarDnd.onDropGroupHead 同语义）。
+ *  认领条件与 dragover 镜像（自报 MIME 判源）：仅组源认领（认领即清源）；主机源
+ *  不是组头落点——不吞源，drop 冒泡到 .host-group 外层落点承接（追加组尾） */
+function onGroupHeadDrop(g: RemoteGroup, e: DragEvent) {
+  dragOverGroupHeadId.value = ''
+  if (!e.dataTransfer?.types.includes(REMOTE_GROUP_DND_MIME)) return
+  const src = dragGroupId
+  if (!src) return
+  endDrop()
+  if (src === g.id) return
+  const ids = props.groups.map(x => x.id)
+  const ordered = moveBefore(ids, src, g.id)
+  if (ordered === ids) return
+  setGroups(ordered.map(id => props.groups.find(x => x.id === id)!).filter(Boolean))
+}
+
+/** 主机卡 drop：插入目标主机之前（同容器重排；跨容器=移动+落位——根级→组内按
+ *  目标 hostIds 下标插入、组内→组内同语义、组内→根级按 rootOrder 目标下标插入）。
+ *  认领即先清源（endDrop）：外层 .host-group/.host-tree 随后冒泡到时源已空 */
+function onCardDropHost(targetHostId: string) {
+  const src = dragHostId
+  if (!src || src === targetHostId) { endDrop(); return }
+  endDrop()
+  const srcGroup = props.groups.find(g => g.hostIds.includes(src)) || null
+  const dstGroup = props.groups.find(g => g.hostIds.includes(targetHostId)) || null
+  if (srcGroup && dstGroup && srcGroup.id === dstGroup.id) {
+    const next = moveBefore(srcGroup.hostIds, src, targetHostId)
+    if (next !== srcGroup.hostIds) {
+      setGroups(props.groups.map(g => (g.id === srcGroup.id ? { ...g, hostIds: next } : g)))
+    }
+    return
+  }
+  if (srcGroup) {
+    const stripped = props.groups.map(g => (g.id === srcGroup.id ? { ...g, hostIds: g.hostIds.filter(id => id !== src) } : g))
+    if (dstGroup) {
+      setGroups(stripped.map(g => (g.id === dstGroup.id ? { ...g, hostIds: moveBefore(g.hostIds, src, targetHostId) } : g)))
+    } else {
+      // 组内 → 根级：rootOrder 目标下标插入（归一表 moveBefore——src 不在表内即「插到目标之前」形态）
+      setRootOrder(moveBefore(normalizedRootIds(), src, targetHostId))
+      setGroups(stripped)
+    }
+    return
+  }
+  if (dstGroup) {
+    // 根级 → 组内：按目标 hostIds 下标插入 + rootOrder 剔除（主机已非根级）
+    setRootOrder((props.rootOrder ?? []).filter(id => id !== src))
+    setGroups(props.groups.map(g => (g.id === dstGroup.id ? { ...g, hostIds: moveBefore(g.hostIds, src, targetHostId) } : g)))
+  }
+}
+
+/** 组区/树根 drop：追加组尾（moveToGroup 既有语义）或移回根级（rootOrder 尾部追加）。
+ *  认领条件与 dragover 镜像（自报 MIME 判源=组源守卫）：仅主机源认领 */
+function onDropTo(groupId: string | null, e: DragEvent) {
+  if (!e.dataTransfer?.types.includes(REMOTE_HOST_DND_MIME)) return
+  const id = dragHostId
+  if (!id) return
+  endDrop()
+  if (groupId === null) {
+    // 移回根级：剔分组归属 + rootOrder 尾部追加（归一后显式入表=落点语义）
+    setRootOrder([...normalizedRootIds().filter(x => x !== id), id])
+    setGroups(props.groups.map(g => ({ ...g, hostIds: g.hostIds.filter(x => x !== id) })))
+    return
+  }
+  // 入组：rootOrder 同剔（序表只记根级主机）+ moveToGroup 既有追加组尾
+  setRootOrder((props.rootOrder ?? []).filter(x => x !== id))
+  moveToGroup(id, groupId)
 }
 
 // ============== 键盘导航 ==============
@@ -249,9 +399,26 @@ function onSidebarKeydown(e: KeyboardEvent): void {
   }
 }
 
-// ============== 主机操作菜单 ==============
+// ============== 主机操作菜单（P-20261216-1 函数化：上移/下移端点态按主机定位容器） ==============
 
-const hostMenuOptions = computed(() => {
+/** 主机上下移端点态：组内按 hostIds 全量序判定，根级按 rootOrder 归一全量序判定
+ * （「在全量序中移动」不变式——搜索过滤仅显示层，端点判定不受过滤影响） */
+function hostMoveBounds(hostId: string): { up: boolean; down: boolean } {
+  const g = props.groups.find(x => x.hostIds.includes(hostId))
+  if (g) {
+    const idx = g.hostIds.indexOf(hostId)
+    return { up: idx > 0, down: idx < g.hostIds.length - 1 }
+  }
+  const full = normalizedRootIds()
+  const idx = full.indexOf(hostId)
+  return { up: idx > 0, down: idx >= 0 && idx < full.length - 1 }
+}
+
+/** 主机 ⋯ 菜单（卡片下拉与右键同源）：上移/下移顶层项置于「移动到目录」上方
+ * （特意顶层不放「移动到」子菜单内——本环境合成事件不可进子菜单，e2e 只能测
+ * 顶层项，remote-console.spec 先例） */
+function hostMenuOptionsFor(hostId: string): DropdownMixedOption[] {
+  const bounds = hostMoveBounds(hostId)
   const moveChildren = [
     { label: t('remoteConsole.rootGroup'), key: 'move:root' },
     ...props.groups.map(g => ({ label: g.name, key: `move:${g.id}` })),
@@ -264,6 +431,8 @@ const hostMenuOptions = computed(() => {
     { label: t('remoteOps.gitCompare.menu'), key: 'gitcompare' },
     { label: t('remoteFiles.menu'), key: 'files' },
     { type: 'divider', key: 'd1' },
+    { label: t('remoteConsole.moveUp'), key: 'up', disabled: !bounds.up },
+    { label: t('remoteConsole.moveDown'), key: 'down', disabled: !bounds.down },
     { label: t('remoteConsole.moveToGroup'), key: 'move', children: moveChildren },
     { label: t('remoteConsole.copyHost'), key: 'copy' },
     { type: 'divider', key: 'd2' },
@@ -271,7 +440,26 @@ const hostMenuOptions = computed(() => {
     { label: t('deploy.host.test'), key: 'test' },
     { label: t('common.delete'), key: 'delete', props: { style: { color: 'var(--accent-red)' } } },
   ]
-})
+}
+
+/** 主机上/下移一位：组内直写 hostIds；根级在归一全量序中移动并整表写回
+ * （首次操作即把稀疏表归一落盘，语义照 agentTerminal.projectOrder） */
+function moveHost(hostId: string, delta: number) {
+  const g = props.groups.find(x => x.hostIds.includes(hostId))
+  if (g) {
+    const idx = g.hostIds.indexOf(hostId)
+    const next = moveAt(g.hostIds, idx, delta)
+    if (next !== g.hostIds) {
+      setGroups(props.groups.map(x => (x.id === g.id ? { ...x, hostIds: next } : x)))
+    }
+    return
+  }
+  const full = normalizedRootIds()
+  const idx = full.indexOf(hostId)
+  if (idx < 0) return
+  const next = moveAt(full, idx, delta)
+  if (next !== full) setRootOrder(next)
+}
 
 function onHostSelect(payload: { hostId: string; key: string }) {
   const { hostId, key } = payload
@@ -286,15 +474,40 @@ function onHostSelect(payload: { hostId: string; key: string }) {
     else remoteOps.openGitCompare(h.id, h.name)
   }
   else if (key === 'copy') copyHost(h.id)
+  else if (key === 'up') moveHost(h.id, -1)
+  else if (key === 'down') moveHost(h.id, 1)
   else if (key.startsWith('move:')) moveToGroup(h.id, key.slice(5) === 'root' ? null : key.slice(5))
   else if (key === 'files') emit('manage-host', { hostId: h.id, key: 'files' })
   else if (key === 'edit' || key === 'test' || key === 'delete') emit('manage-host', { hostId: h.id, key })
+}
+
+/** 分组 ⋯ 菜单：上移/下移顶层（端点 disabled），与主机卡菜单同族词汇 */
+function groupMenuOptionsFor(g: RemoteGroup): DropdownMixedOption[] {
+  const idx = props.groups.findIndex(x => x.id === g.id)
+  return [
+    { label: t('remoteConsole.moveUp'), key: 'up', disabled: idx <= 0 },
+    { label: t('remoteConsole.moveDown'), key: 'down', disabled: idx < 0 || idx >= props.groups.length - 1 },
+    { type: 'divider', key: 'd' },
+    { label: t('remoteConsole.renameGroup'), key: 'rename' },
+    { label: t('remoteConsole.pasteHost'), key: 'paste' },
+    { type: 'divider', key: 'd2' },
+    { label: t('common.delete'), key: 'delete' },
+  ]
 }
 
 function onGroupMenu(g: RemoteGroup, key: string) {
   if (key === 'rename') void renameGroup(g)
   else if (key === 'paste') void pasteHost(g.id)
   else if (key === 'delete') void deleteGroup(g)
+  else if (key === 'up' || key === 'down') moveGroup(g, key === 'up' ? -1 : 1)
+}
+
+/** 分组上/下移一位：groups 数组本身即持久化序（uiState.remoteConsole.groups），
+ *  越界返回原表不落盘（端点已 disabled，双保险） */
+function moveGroup(g: RemoteGroup, delta: number) {
+  const idx = props.groups.findIndex(x => x.id === g.id)
+  const next = moveAt(props.groups, idx, delta)
+  if (next !== props.groups) setGroups(next)
 }
 
 // ============== 卡片右键菜单（与操作下拉同选项） ==============
@@ -314,13 +527,6 @@ function onCardCtxSelect(key: string) {
 function closeCardCtx() {
   cardCtx.value = null
 }
-
-const groupMenuOptions = computed(() => [
-  { label: t('remoteConsole.renameGroup'), key: 'rename' },
-  { label: t('remoteConsole.pasteHost'), key: 'paste' },
-  { type: 'divider', key: 'd' },
-  { label: t('common.delete'), key: 'delete' },
-])
 
 // 状态轮询在挂载期若 423 静默失败要等 30s 才有下一轮：解锁后立即补拉徽章
 watch(() => lockStore.isLocked, (newVal, oldVal) => {
@@ -464,25 +670,31 @@ async function retestAll() {
         </n-empty>
       </div>
 
-      <!-- 目录 + 根级主机（卡片可拖入目录/根区） -->
+      <!-- 目录 + 根级主机（卡片可拖入目录/根区/卡间落位，组头可拖动排序） -->
       <div
         v-else
         class="host-tree"
-        @dragover.prevent
-        @drop.prevent="onDropTo(null)"
+        @dragover="onTreeDragOver"
+        @drop.prevent="onDropTo(null, $event)"
       >
         <div
           v-for="(g, gi) in groups"
           :key="g.id"
           class="host-group"
-          @dragover.prevent
-          @drop.prevent="onDropTo(g.id)"
+          @dragover="onGroupAreaDragOver"
+          @drop.prevent="onDropTo(g.id, $event)"
         >
           <div
             class="group-head"
             :data-nav-idx="groupNavIdx[gi]"
-            :class="{ 'is-nav-active': groupNavIdx[gi] === activeIdx }"
+            :class="{ 'is-nav-active': groupNavIdx[gi] === activeIdx, 'is-drop-target': dragOverGroupHeadId === g.id }"
+            draggable="true"
             @click="toggleCollapse(g)"
+            @dragstart="onGroupDragStart(g, $event)"
+            @dragover="onGroupHeadDragOver(g, $event)"
+            @dragleave="onGroupHeadDragLeave(g)"
+            @drop.prevent="onGroupHeadDrop(g, $event)"
+            @dragend="endDrop"
           >
             <n-icon
               size="11"
@@ -501,7 +713,7 @@ async function retestAll() {
             <span class="group-count">{{ hostsIn(g).length }}</span>
             <n-dropdown
               trigger="click"
-              :options="groupMenuOptions"
+              :options="groupMenuOptionsFor(g)"
               @select="(key: string) => onGroupMenu(g, key)"
             >
               <n-button
@@ -534,12 +746,14 @@ async function retestAll() {
               :status-class="statusClassOf(h.id)"
               :creating="creating[h.id] || false"
               :testing="remoteHostStore.testing[h.id] || false"
-              :menu-options="hostMenuOptions"
+              :menu-options="hostMenuOptionsFor(h.id)"
               :data-nav-idx="hostNavIdx(gi, hi)"
               :class="{ 'is-nav-active': hostNavIdx(gi, hi) === activeIdx }"
               @open="emit('open', $event)"
               @select="onHostSelect"
               @dragstart="onDragStart"
+              @drop-host="onCardDropHost($event.hostId)"
+              @dragend="endDrop"
               @ctx="onCardCtx"
             />
           </div>
@@ -554,12 +768,14 @@ async function retestAll() {
             :status-class="statusClassOf(h.id)"
             :creating="creating[h.id] || false"
             :testing="remoteHostStore.testing[h.id] || false"
-            :menu-options="hostMenuOptions"
+            :menu-options="hostMenuOptionsFor(h.id)"
             :data-nav-idx="rootNavStart + ri"
             :class="{ 'is-nav-active': rootNavStart + ri === activeIdx }"
             @open="emit('open', $event)"
             @select="onHostSelect"
             @dragstart="onDragStart"
+            @drop-host="onCardDropHost($event.hostId)"
+            @dragend="endDrop"
             @ctx="onCardCtx"
           />
           <div
@@ -580,7 +796,7 @@ async function retestAll() {
       :show="cardCtx.show"
       :x="cardCtx.x"
       :y="cardCtx.y"
-      :options="hostMenuOptions"
+      :options="hostMenuOptionsFor(cardCtx.hostId)"
       @select="onCardCtxSelect"
       @clickoutside="closeCardCtx"
     />
@@ -626,8 +842,11 @@ async function retestAll() {
   padding: 3px 4px; cursor: pointer; border-radius: 5px;
   user-select: none;
 }
+.group-head:active { cursor: grabbing; }
 .group-head:hover { background: var(--bg-hover); }
 .group-head.is-nav-active { background: var(--bg-hover); }
+/* 组头拖拽落点视觉反馈（P-20261216-1）：虚线描边即「松手移到本组之前」 */
+.group-head.is-drop-target { outline: 1px dashed var(--brand-accent); outline-offset: -1px; }
 .group-caret { transition: transform var(--motion-base); color: var(--text-muted); flex-shrink: 0; }
 .group-caret.is-collapsed { transform: rotate(-90deg); }
 .group-name {

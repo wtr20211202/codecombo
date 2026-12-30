@@ -1,11 +1,17 @@
 import { computed, h, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { useProjectStore } from '../stores/project'
+import { useProjectStore, type Project } from '../stores/project'
 import { useI18n } from '../composables/useI18n'
 import { confirmDialog } from '../composables/useDialog'
 import { notifyProjectRemoved } from '../composables/useRemoveProjectUndo'
 import { useProjectSessionImpact } from '../composables/useProjectSessionImpact'
 import { safeStorage } from '../utils/storage'
+
+export type HomeSortMode = 'recent' | 'name' | 'branch'
+export interface HomeProjectGroup {
+  kind: 'recent' | 'others' | 'frozen'
+  items: Project[]
+}
 
 /**
  * 首页项目清单状态：搜索过滤 / 排序 / 最近打开（localStorage 持久化）/ 分组 /
@@ -18,16 +24,15 @@ export function useHomeProjects() {
 
   // 搜索 & 排序（排序模式 localStorage 持久化：用户选择的视图偏好跨会话保持）
   const searchQuery = ref('')
-  type SortMode = 'recent' | 'name' | 'branch'
   const SORT_KEY = 'home-sort-mode'
-  const SORT_VALUES: SortMode[] = ['recent', 'name', 'branch']
-  function loadSortMode(): SortMode {
+  const SORT_VALUES: HomeSortMode[] = ['recent', 'name', 'branch']
+  function loadSortMode(): HomeSortMode {
     try {
       const raw = safeStorage.getItem(SORT_KEY)
-      return (SORT_VALUES as string[]).includes(raw || '') ? (raw as SortMode) : 'recent'
+      return (SORT_VALUES as string[]).includes(raw || '') ? (raw as HomeSortMode) : 'recent'
     } catch { return 'recent' }
   }
-  const sortMode = ref<SortMode>(loadSortMode())
+  const sortMode = ref<HomeSortMode>(loadSortMode())
   watch(sortMode, (v) => {
     try { safeStorage.setItem(SORT_KEY, v) } catch { /* 隐私模式等场景静默 */ }
   })
@@ -38,23 +43,17 @@ export function useHomeProjects() {
   function loadRecent(): string[] {
     try {
       const raw = safeStorage.getItem('home-recent-projects')
-      return raw ? JSON.parse(raw) as string[] : []
+      const ids: unknown = raw ? JSON.parse(raw) : []
+      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 8) : []
     } catch { return [] }
   }
   function saveRecent() {
     safeStorage.setItem('home-recent-projects', JSON.stringify(recentProjectIds.value))
   }
 
-  // 排序 & 过滤后的项目
-  const filteredProjects = computed(() => {
-    const q = searchQuery.value.trim().toLowerCase()
-    let list = projectStore.projects.slice()
-    if (q) {
-      list = list.filter(p =>
-        p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q) ||
-        (p.currentBranch || '').toLowerCase().includes(q),
-      )
-    }
+  // 排序不依赖搜索词，输入时只需扫描已排好的清单。
+  const sortedProjects = computed(() => {
+    const list = projectStore.projects.slice()
     if (sortMode.value === 'name') {
       list.sort((a, b) => a.name.localeCompare(b.name))
     } else if (sortMode.value === 'branch') {
@@ -72,37 +71,26 @@ export function useHomeProjects() {
     return list
   })
 
-  // 分组：最近打开 vs 其他 vs 已冻结（标签由视图经 i18n 填充）。
-  // 已冻结组恒为尾部分区（P-20261003-9）：任何排序模式下都沉底，弱化呈现；
-  // 搜索穿透冻结区——命中项留在冻结组内照常显示（视图在搜索时自动展开）
-  interface ProjectGroup { label: string; items: typeof projectStore.projects }
-  const groupedProjects = computed<{
-    hasRecent: boolean
-    recent: ProjectGroup
-    others: ProjectGroup
-    frozen: ProjectGroup
-  }>(() => {
-    const list = filteredProjects.value
-    const frozenItems = list.filter(p => p.frozen === true)
-    const active = list.filter(p => p.frozen !== true)
-    const empty: ProjectGroup = { label: '', items: [] }
-    if (sortMode.value !== 'recent') {
-      return {
-        hasRecent: false,
-        recent: empty,
-        others: { label: '', items: active },
-        frozen: { label: '', items: frozenItems },
-      }
+  const filteredProjects = computed(() => {
+    const q = searchQuery.value.trim().toLowerCase()
+    if (!q) return sortedProjects.value
+    return sortedProjects.value.filter(p =>
+      p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q) ||
+      (p.currentBranch || '').toLowerCase().includes(q),
+    )
+  })
+
+  const groupedProjects = computed<HomeProjectGroup[]>(() => {
+    const recent: HomeProjectGroup = { kind: 'recent', items: [] }
+    const others: HomeProjectGroup = { kind: 'others', items: [] }
+    const frozen: HomeProjectGroup = { kind: 'frozen', items: [] }
+    const recentIds = sortMode.value === 'recent' ? new Set(recentProjectIds.value) : null
+    for (const project of filteredProjects.value) {
+      if (project.frozen) frozen.items.push(project)
+      else if (recentIds?.has(project.id)) recent.items.push(project)
+      else others.items.push(project)
     }
-    const recentSet = new Set(recentProjectIds.value)
-    const recentItems = active.filter(p => recentSet.has(p.id))
-    const otherItems = active.filter(p => !recentSet.has(p.id))
-    return {
-      hasRecent: recentItems.length > 0,
-      recent: { label: '', items: recentItems },
-      others: { label: '', items: otherItems },
-      frozen: { label: '', items: frozenItems },
-    }
+    return [recent, others, frozen].filter(group => group.items.length > 0)
   })
 
   /** 记录最近打开（进入项目时调用，保留 8 条） */

@@ -222,26 +222,62 @@ func parseNpmLsVersion(out string) string {
 	return ""
 }
 
-// parseNpmTimeJSON 从 `npm view <pkg> time --json` 解析版本→发布时间
-// （剔除 npm 元数据键 created/modified；按发布时间升序）
-func parseNpmTimeJSON(out string) []dshVersionInfo {
-	var m map[string]string
-	if err := json.Unmarshal([]byte(out), &m); err != nil {
-		return nil
+// sortDshVersionsByDate 按发布时间升序（插入排序稳序零分配，版本条目量级
+// 小——原 parseNpmTimeJSON 内联同款）
+func sortDshVersionsByDate(v []dshVersionInfo) {
+	for i := 1; i < len(v); i++ {
+		for j := i; j > 0 && v[j].Date < v[j-1].Date; j-- {
+			v[j], v[j-1] = v[j-1], v[j]
+		}
 	}
-	out2 := make([]dshVersionInfo, 0, len(m))
-	for k, v := range m {
+}
+
+// parseNpmViewJSON 从 `npm view <pkg> time dist-tags.latest --json`（P-20261223-7
+// 起合并原先的两次 npm view——每次刷新少派生一个 node 进程）解析版本时间线与
+// 最新版本。npm 多字段查询返回**扁平键对象**（npm 11.11.1 实测）：
+//
+//	{"time": {"0.1.0": "ISO…", "created": …, "modified": …}, "dist-tags.latest": "x.y.z"}
+//
+// `dist-tags.latest` 是带点的单键、不嵌套；对旧形态的嵌套
+// {"dist-tags": {"latest": …}} 容错。解析不出 time 或 latest 时返回零值
+//（调用方按本次探测失败处理，不把空结论当真）
+func parseNpmViewJSON(out string) (versions []dshVersionInfo, latest string) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return nil, ""
+	}
+	if raw, ok := m["dist-tags.latest"]; ok {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			latest = strings.TrimSpace(s)
+		}
+	}
+	if latest == "" {
+		// 嵌套形态容错（npm 版本差异/镜像改写万一出现的 {"dist-tags": {"latest": …}}）
+		if raw, ok := m["dist-tags"]; ok {
+			var tags map[string]string
+			if json.Unmarshal(raw, &tags) == nil {
+				latest = strings.TrimSpace(tags["latest"])
+			}
+		}
+	}
+	raw, ok := m["time"]
+	if !ok {
+		return nil, latest
+	}
+	var tm map[string]string
+	if err := json.Unmarshal(raw, &tm); err != nil {
+		return nil, latest
+	}
+	versions = make([]dshVersionInfo, 0, len(tm))
+	for k, v := range tm {
 		if k == "created" || k == "modified" {
 			continue
 		}
-		out2 = append(out2, dshVersionInfo{Version: k, Date: v})
+		versions = append(versions, dshVersionInfo{Version: k, Date: v})
 	}
-	for i := 1; i < len(out2); i++ {
-		for j := i; j > 0 && out2[j].Date < out2[j-1].Date; j-- {
-			out2[j], out2[j-1] = out2[j-1], out2[j]
-		}
-	}
-	return out2
+	sortDshVersionsByDate(versions)
+	return versions, latest
 }
 
 // detectDshCurrentVersion 当前安装版本探测（两策略）：
@@ -278,29 +314,194 @@ func detectDshCurrentVersion() string {
 	return ""
 }
 
+// ============== 版本查询进程内缓存（P-20261223-7 stale-while-revalidate） ==============
+
+// dshVersionsCacheTTL 版本数据新鲜期。动机：/versions 每次现跑 2~3 个
+// npm/node 子进程（各 30s 上限）+ 派生 `dsh --version`（15s），与 dsh 面板
+// iframe 启动同时开跑时在 CPU/磁盘上互相争抢（用户虚拟机实测单次
+// 3.27~5.51s）——版本数据变化频率极低（上游发版/本机安装），进程内缓存把
+// 常态请求降为毫秒级。语义三分：
+//  1. 新鲜期内直接应答；
+//  2. 过期——立即回上一份好数据（stale:true）并后台单飞刷新（并发调用共享
+//     同一次刷新；刷新失败保留旧数据、下一次应答带 checkError）；
+//  3. 从未成功过（或指纹已变）——同步现跑（无缓存旧行为），失败 502。
+// ?force=1 跳过缓存同步现跑（升级/回退后角标必须反映真实状态，不回落旧数据）。
+// 失效点：安装/回退重装成功显式失效（全局包已被替换）；npm 命令与启动命令
+// 设置变更经指纹比对自失效——指纹随每次请求现算，覆盖设置面板/导入同步等
+// 一切变更路径，不需要跨包失效回调。
+const dshVersionsCacheTTL = 6 * time.Hour
+
+// dshVersionsSnapshot 一次成功探测的完整结果
+type dshVersionsSnapshot struct {
+	current   string
+	latest    string
+	versions  []dshVersionInfo
+	fetchedAt time.Time // 零值 = 从未成功过；响应携 Unix 毫秒
+	detectFP  string    // 探测输入指纹（npm 命令 + dsh 启动命令）
+}
+
+// dshVersionsCacheState 进程内缓存 + 单飞刷新状态（gen 为失效代次：显式失效
+// +1，在飞刷新按代次丢弃——安装中途落地的旧探测不得覆盖失效后的空缓存）
+type dshVersionsCacheState struct {
+	gen        int
+	snapshot   dshVersionsSnapshot
+	refreshing bool   // 单飞守卫：并发过期请求共享同一次后台刷新
+	lastErr    string // 最近一次后台刷新失败原因（空 = 无；成功即清账）
+}
+
+var (
+	dshVersionsMu    sync.Mutex
+	dshVersionsState dshVersionsCacheState
+)
+
+// fetchDshVersionsFn 版本探测口。var 而非函数：测试注入替身用，不打真 npm
+//（dshWebLogPathFn/saveDshTokenFn 同款既有模式）
+var fetchDshVersionsFn = fetchDshVersions
+
+// dshDetectFingerprint 探测输入指纹：npm 命令（注册表查询与 npm ls 都随它变）
+// + dsh 启动命令（detectDshCurrentVersion 第二策略的派生源），设置任一变更
+// （settings.go 的 dshNpmCommand/dshLaunchCommand 两入口）即指纹漂移
+func dshDetectFingerprint() string {
+	return npmCmd() + "\x00" + readConfig().LaunchCommand
+}
+
+// fetchDshVersions 现跑一次完整版本探测：注册表一次合并 `npm view`（30s 上限）
+// + 本机当前版本探测。exec 失败带 npm 找不到时的设置指引（无缓存旧行为同款
+// 报错文案）；解析不出 time/latest 同样按失败——宁报错/保旧数据，不把空结论当真
+func fetchDshVersions() (dshVersionsSnapshot, error) {
+	viewOut, _, err := runNpmCmd(30*time.Second, "view", dshPackage, "time", "dist-tags.latest", "--json")
+	if err != nil {
+		return dshVersionsSnapshot{}, fmt.Errorf("%v: %s（服务进程找不到 npm 时：nvm/用户级安装已自动探测，仍失败可在设置→终端配置 dsh npm 命令为绝对路径）",
+			err, tailStr(viewOut, 400))
+	}
+	versions, latest := parseNpmViewJSON(viewOut)
+	if len(versions) == 0 || latest == "" {
+		return dshVersionsSnapshot{}, fmt.Errorf("npm view output not parseable (versions=%d, latest=%q): %s",
+			len(versions), latest, tailStr(viewOut, 200))
+	}
+	return dshVersionsSnapshot{
+		current:  detectDshCurrentVersion(),
+		latest:   latest,
+		versions: versions,
+	}, nil
+}
+
+// storeDshVersionsSnapshot 探测成功入缓存（fetchedAt 由调用方先落到快照上，
+// 保证应答与缓存同一时点；代次不匹配 = 探测期间发生过显式失效，结果丢弃
+// 不覆盖——只应答本次请求、不污染缓存）
+func storeDshVersionsSnapshot(snap dshVersionsSnapshot, gen int) {
+	dshVersionsMu.Lock()
+	if dshVersionsState.gen == gen {
+		dshVersionsState.snapshot = snap
+		dshVersionsState.lastErr = ""
+	}
+	dshVersionsMu.Unlock()
+}
+
+// refreshDshVersionsInBackground 后台单飞刷新：失败保留旧数据并记账（下一次
+// 应答带 checkError），成功清账换新；代次不匹配丢弃。fn 由调用方（持锁时）
+// 取值传入——不在 goroutine 内读全局口，测试替换/还原与在飞刷新无竞争
+func refreshDshVersionsInBackground(fn func() (dshVersionsSnapshot, error), fp string, gen int) {
+	snap, err := fn()
+	dshVersionsMu.Lock()
+	dshVersionsState.refreshing = false
+	if err == nil && dshVersionsState.gen == gen {
+		snap.fetchedAt = time.Now()
+		snap.detectFP = fp
+		dshVersionsState.snapshot = snap
+		dshVersionsState.lastErr = ""
+	} else if err != nil && dshVersionsState.gen == gen {
+		dshVersionsState.lastErr = err.Error()
+	}
+	dshVersionsMu.Unlock()
+}
+
+// invalidateDshVersionsCache 升级安装 / 回退重装成功后调用：全局包已被替换，
+// 缓存的 current/latest 不再可信——下次请求按「从未成功过」同步现跑。前端
+// 升级/回退链路随后会带 force=1 拉真值，这里是其它入口（打开面板等）的兜底
+func invalidateDshVersionsCache() {
+	dshVersionsMu.Lock()
+	dshVersionsState.gen++
+	dshVersionsState.snapshot = dshVersionsSnapshot{}
+	dshVersionsState.lastErr = ""
+	dshVersionsMu.Unlock()
+}
+
+// respondDshVersions 应答组装：fetchedAt 恒带（Unix 毫秒，前端据此判过期补查），
+// stale / checkError 仅在回旧数据形态出现
+func respondDshVersions(c *gin.Context, snap dshVersionsSnapshot, stale bool, checkErr string) {
+	rollback := ""
+	if st := store.Get(); st != nil {
+		if sc := st.Settings.Get(); sc != nil {
+			rollback = strings.TrimSpace(sc.Server.DshRollbackVersion)
+		}
+	}
+	data := gin.H{
+		"current":         snap.current,
+		"latest":          snap.latest,
+		"versions":        snap.versions,
+		"rollbackVersion": rollback,
+		"fetchedAt":       snap.fetchedAt.UnixMilli(),
+	}
+	if stale {
+		data["stale"] = true
+	}
+	if checkErr != "" {
+		data["checkError"] = checkErr
+	}
+	c.JSON(http.StatusOK, gin.H{"data": data})
+}
+
+// fetchAndRespondDshVersions 同步现跑并应答（force 与无缓存两路径共用）：
+// 失败 502——force 路径明确不回落旧数据（升级/回退后角标必须反映真实状态）
+func fetchAndRespondDshVersions(c *gin.Context, fp string, gen int) {
+	snap, err := fetchDshVersionsFn()
+	if err != nil {
+		shared.Error(c, http.StatusBadGateway, "npm registry query failed", err)
+		return
+	}
+	snap.detectFP = fp
+	snap.fetchedAt = time.Now()
+	storeDshVersionsSnapshot(snap, gen)
+	respondDshVersions(c, snap, false, "")
+}
+
 // DshVersions GET /api/tools/dsh/versions
 // 注册表全部已发布版本（版本+发布时间，发布时间升序）+ 当前安装版本 + 最新版本
 // + 回退点（P-20261010-2 增量字段：配置里记录的最近一次升级前版本，空 = 无回退点——
 // 前端版本弹窗据此常驻回退入口，升级失败态之外的「功能损坏但流程成功」也能回退）。
 // 「比当前新」与预发布（prerelease）的过滤由前端做（isNewerVersion 与可升级列表语义一致）。
+// 进程内缓存语义见 dshVersionsCacheTTL 注释；可选 ?force=1 跳过缓存同步现跑。
 func DshVersions(c *gin.Context) {
-	timeJSON, _, err := runNpmCmd(30*time.Second, "view", dshPackage, "time", "--json")
-	if err != nil {
-		shared.Error(c, http.StatusBadGateway, "npm registry query failed",
-			fmt.Errorf("%v: %s（服务进程找不到 npm 时：nvm/用户级安装已自动探测，仍失败可在设置→终端配置 dsh npm 命令为绝对路径）", err, tailStr(timeJSON, 400)))
+	force := c.Query("force") == "1"
+	fp := dshDetectFingerprint()
+
+	// 单一锁段内完成「读快照 + 判新鲜 + 拉起单飞」，保证应答与刷新拉起基于
+	// 同一缓存视图（并发 install 失效不会插在中间造成旧数据漂移）
+	dshVersionsMu.Lock()
+	gen := dshVersionsState.gen
+	snap := dshVersionsState.snapshot
+	usable := !force && snap.fetchedAt != (time.Time{}) && snap.detectFP == fp
+	if usable {
+		fresh := time.Since(snap.fetchedAt) < dshVersionsCacheTTL
+		checkErr := dshVersionsState.lastErr
+		if !fresh && !dshVersionsState.refreshing {
+			dshVersionsState.refreshing = true
+			go refreshDshVersionsInBackground(fetchDshVersionsFn, fp, gen)
+		}
+		dshVersionsMu.Unlock()
+		if fresh {
+			// ① 新鲜期内直接应答（常态毫秒级；fresh ⇒ lastErr 已被成功探测清账）
+			respondDshVersions(c, snap, false, "")
+			return
+		}
+		// ② 过期：立即回上一份好数据（后台单飞刷新已在上面拉起）
+		respondDshVersions(c, snap, true, checkErr)
 		return
 	}
-	latestOut, _, _ := runNpmCmd(30*time.Second, "view", dshPackage, "version")
-	rollback := ""
-	if sc := store.Get().Settings.Get(); sc != nil {
-		rollback = strings.TrimSpace(sc.Server.DshRollbackVersion)
-	}
-	c.JSON(http.StatusOK, gin.H{"data": gin.H{
-		"current":         detectDshCurrentVersion(),
-		"latest":          strings.TrimSpace(latestOut),
-		"versions":        parseNpmTimeJSON(timeJSON),
-		"rollbackVersion": rollback,
-	}})
+	dshVersionsMu.Unlock()
+	// force：跳过缓存等待新鲜结果；从未成功过/指纹已变：同步现跑（无缓存旧行为）
+	fetchAndRespondDshVersions(c, fp, gen)
 }
 
 // tailStr 取输出尾部（npm 报错详情在尾部；截断防响应过大）
@@ -506,6 +707,11 @@ func DshUpgradeInstall(c *gin.Context) {
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
 	stdout, stderr, err := runNpmCmd(10*time.Minute, "install", "-g", dshPackage+"@"+v)
+	if err == nil {
+		// 全局包已被替换：版本缓存立即失效（P-20261223-7）——后续任何入口的
+		// 版本请求都同步现跑，不把旧 current 当真
+		invalidateDshVersionsCache()
+	}
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{
 		"ok":     err == nil,
 		"output": tailStr(stdout+"\n"+stderr, 1200),
@@ -538,6 +744,8 @@ func DshRollback(c *gin.Context) {
 			fmt.Errorf("%v: %s", err, tailStr(stderr, 400)))
 		return
 	}
+	// 回退重装已替换全局包：版本缓存立即失效（同升级安装路径）
+	invalidateDshVersionsCache()
 	stopDsh()
 	out := launchAndWait()
 	if out.SpawnErr != nil {

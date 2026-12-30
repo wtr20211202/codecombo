@@ -19,7 +19,7 @@ import (
 // ── ① ComposeAttachSeed 合成器字节形态 ──
 
 func TestComposeAttachSeedCRLFNormalization(t *testing.T) {
-	seed := terminal.ComposeAttachSeed([]byte("l1\nl2\n"), 0, []byte("v1\nv2\n"), false, 0, 0)
+	seed := terminal.ComposeAttachSeed([]byte("l1\nl2\n"), 0, []byte("v1\nv2\n"), false, 0, 0, 0)
 	want := "l1\r\nl2\r\n" + "v1\r\nv2" + "\x1b[1;1H"
 	if string(seed) != want {
 		t.Fatalf("seed = %q, want %q", seed, want)
@@ -28,7 +28,7 @@ func TestComposeAttachSeedCRLFNormalization(t *testing.T) {
 
 // 已带 \r\n 的输入归一不产出 \r\r\n
 func TestComposeAttachSeedNoDoubleCR(t *testing.T) {
-	seed := terminal.ComposeAttachSeed([]byte("a\r\nb\r\n"), 0, []byte("c\r\n"), false, 0, 0)
+	seed := terminal.ComposeAttachSeed([]byte("a\r\nb\r\n"), 0, []byte("c\r\n"), false, 0, 0, 0)
 	if bytes.Contains(seed, []byte("\r\r")) {
 		t.Fatalf("double CR in seed: %q", seed)
 	}
@@ -39,7 +39,7 @@ func TestComposeAttachSeedNoDoubleCR(t *testing.T) {
 
 // 备屏头序列：先历史（进访客主屏 scrollback）后 \x1b[?1049h\x1b[H\x1b[2J，再可视屏
 func TestComposeAttachSeedAltScreenHeader(t *testing.T) {
-	seed := terminal.ComposeAttachSeed([]byte("h1\n"), 0, []byte("v1\nv2\n"), true, 10, 5)
+	seed := terminal.ComposeAttachSeed([]byte("h1\n"), 0, []byte("v1\nv2\n"), true, 10, 5, 0)
 	want := "h1\r\n" + "\x1b[?1049h\x1b[H\x1b[2J" + "v1\r\nv2" + "\x1b[6;11H"
 	if string(seed) != want {
 		t.Fatalf("seed = %q, want %q", seed, want)
@@ -48,7 +48,7 @@ func TestComposeAttachSeedAltScreenHeader(t *testing.T) {
 
 // 非备屏无 1049（普通 shell 历史直接线性铺开）
 func TestComposeAttachSeedNoAltHeaderWhenOff(t *testing.T) {
-	seed := terminal.ComposeAttachSeed([]byte("h1\n"), 0, []byte("v1\n"), false, 0, 0)
+	seed := terminal.ComposeAttachSeed([]byte("h1\n"), 0, []byte("v1\n"), false, 0, 0, 0)
 	if bytes.Contains(seed, []byte("\x1b[?1049")) {
 		t.Fatalf("alt-screen header must be absent: %q", seed)
 	}
@@ -57,7 +57,7 @@ func TestComposeAttachSeedNoAltHeaderWhenOff(t *testing.T) {
 // 末行不带换行：尾随 \r\n 会把访客视口多滚一行（台架实测），CUP 前必须无换行
 func TestComposeAttachSeedNoTrailingNewline(t *testing.T) {
 	for _, alt := range []bool{false, true} {
-		seed := terminal.ComposeAttachSeed(nil, 0, []byte("r1\nr2\n"), alt, 0, 0)
+		seed := terminal.ComposeAttachSeed(nil, 0, []byte("r1\nr2\n"), alt, 0, 0, 0)
 		if bytes.HasSuffix(seed, []byte("\r\n")) {
 			t.Fatalf("alt=%v: seed ends with CRLF: %q", alt, seed)
 		}
@@ -69,12 +69,12 @@ func TestComposeAttachSeedNoTrailingNewline(t *testing.T) {
 
 // 真实光标落位：#{cursor_x}/#{cursor_y} 0 基 → CUP 1 基（行;列序）
 func TestComposeAttachSeedRealCursor(t *testing.T) {
-	seed := terminal.ComposeAttachSeed(nil, 0, []byte("v\n"), true, 79, 23)
+	seed := terminal.ComposeAttachSeed(nil, 0, []byte("v\n"), true, 79, 23, 0)
 	if !bytes.HasSuffix(seed, []byte("\x1b[24;80H")) {
 		t.Fatalf("cursor CUP missing/misplaced: %q", seed)
 	}
 	// 负值钳 0（防 tmux 畸形输出把 CUP 变 0 基越界）
-	seed = terminal.ComposeAttachSeed(nil, 0, []byte("v\n"), false, -3, -1)
+	seed = terminal.ComposeAttachSeed(nil, 0, []byte("v\n"), false, -3, -1, 0)
 	if !bytes.HasSuffix(seed, []byte("\x1b[1;1H")) {
 		t.Fatalf("negative cursor clamp broken: %q", seed)
 	}
@@ -83,7 +83,7 @@ func TestComposeAttachSeedRealCursor(t *testing.T) {
 // maxLines 裁剪：历史只留末尾 maxLines 行，裁剪保尾随换行（可视屏从新行起排）
 func TestComposeAttachSeedMaxLinesCrop(t *testing.T) {
 	history := []byte("old1\nold2\nold3\nmid\nnew1\nnew2\n")
-	seed := terminal.ComposeAttachSeed(history, 3, nil, false, 0, 0)
+	seed := terminal.ComposeAttachSeed(history, 3, nil, false, 0, 0, 0)
 	if strings.Contains(string(seed), "old") {
 		t.Fatalf("crop must drop head lines: %q", seed)
 	}
@@ -91,12 +91,12 @@ func TestComposeAttachSeedMaxLinesCrop(t *testing.T) {
 		t.Fatalf("seed = %q", seed)
 	}
 	// 不足 maxLines 原样保留
-	seed = terminal.ComposeAttachSeed([]byte("only\n"), 10, nil, false, 0, 0)
+	seed = terminal.ComposeAttachSeed([]byte("only\n"), 10, nil, false, 0, 0, 0)
 	if string(seed) != "only\r\n"+"\x1b[1;1H" {
 		t.Fatalf("seed = %q", seed)
 	}
 	// maxLines=0 = 全部（capture 语义对齐）
-	seed = terminal.ComposeAttachSeed(history, 0, nil, false, 0, 0)
+	seed = terminal.ComposeAttachSeed(history, 0, nil, false, 0, 0, 0)
 	if !bytes.Contains(seed, []byte("old1")) {
 		t.Fatalf("maxLines=0 must keep all: %q", seed)
 	}
@@ -104,7 +104,7 @@ func TestComposeAttachSeedMaxLinesCrop(t *testing.T) {
 
 // 空历史 + 备屏：切进全新备屏重画可视屏（TUI 开启后才分享的场景，无历史可铺）
 func TestComposeAttachSeedEmptyHistoryAlt(t *testing.T) {
-	seed := terminal.ComposeAttachSeed(nil, 2000, []byte("t1\n"), true, 2, 1)
+	seed := terminal.ComposeAttachSeed(nil, 2000, []byte("t1\n"), true, 2, 1, 0)
 	if !bytes.HasPrefix(seed, []byte("\x1b[?1049h")) {
 		t.Fatalf("alt seed must start with 1049 header: %q", seed)
 	}
@@ -121,10 +121,12 @@ type persistentSession struct {
 	seed    []byte
 	seedErr error
 	calls   int
+	maxSeen []int
 }
 
-func (s *persistentSession) AttachReplay(int) ([]byte, error) {
+func (s *persistentSession) AttachReplay(maxLines, _ int) ([]byte, error) {
 	s.calls++
+	s.maxSeen = append(s.maxSeen, maxLines)
 	if s.seedErr != nil {
 		return nil, s.seedErr
 	}
@@ -137,7 +139,7 @@ func TestSeedForPersistentUsesAttachReplay(t *testing.T) {
 		fakeSession: newFakeSession([]byte("native-scrollback")),
 		seed:        []byte("hist\r\n\x1b[?1049h\x1b[H\x1b[2Jscreen\x1b[5;7H"),
 	}
-	got := seedFor(sess, 2000)
+	got := seedFor(sess, 2000, maxSeedBytes)
 	if string(got) != string(sess.seed) {
 		t.Fatalf("seed = %q, want composed form %q", got, sess.seed)
 	}
@@ -150,7 +152,7 @@ func TestSeedForPersistentUsesAttachReplay(t *testing.T) {
 // 原始 \r\n 字节本就正确，本案零改动面）
 func TestSeedForNativeFallsBackToCaptureScrollback(t *testing.T) {
 	sess := newFakeSession([]byte("native\r\nscreen\r\n"))
-	got := seedFor(sess, 2000)
+	got := seedFor(sess, 2000, maxSeedBytes)
 	if string(got) != "native\r\nscreen\r\n" {
 		t.Fatalf("seed = %q, want scrollback passthrough", got)
 	}
@@ -163,7 +165,7 @@ func TestSeedForTmuxFailureYieldsEmpty(t *testing.T) {
 		fakeSession: newFakeSession([]byte("must-not-fall-back")),
 		seedErr:     errors.New("tmux display-message: exited"),
 	}
-	if got := seedFor(sess, 2000); got != nil {
+	if got := seedFor(sess, 2000, maxSeedBytes); got != nil {
 		t.Fatalf("seed = %q, want nil (empty seed on tmux failure)", got)
 	}
 }
@@ -217,9 +219,11 @@ func TestWirePersistentSeedGoesThroughMask(t *testing.T) {
 	}
 }
 
-// non-persistent 会话全链回归锚：Tail 维持 Snapshot 形态（原生 \r\n 原样进尾流）
+// non-persistent 会话全链回归锚：Tail 维持 Snapshot 形态（原生 \r\n 原样进尾流）。
+// 首行 sb-0 是「残行裁切」的牺牲行——整段窗（maxLines=0）的回看起点只保证
+// UTF-8 边界，首个 \n 之前的半截行不进种子（P-20261216-2 S1②）
 func TestWireNonPersistentSeedTailIsSnapshot(t *testing.T) {
-	sess := newFakeSession([]byte("sb-1\r\nsb-2\r\n"))
+	sess := newFakeSession([]byte("sb-0\r\nsb-1\r\nsb-2\r\n"))
 	SetSessionLookup(func(string) LiveSession { return sess })
 	t.Cleanup(func() { SetSessionLookup(nil) })
 	h := NewHub()
@@ -233,5 +237,8 @@ func TestWireNonPersistentSeedTailIsSnapshot(t *testing.T) {
 	defer sub.Release()
 	if !bytes.Contains(sub.Tail(), []byte("sb-1\r\nsb-2\r\n")) {
 		t.Fatalf("tail lost native snapshot form: %q", sub.Tail())
+	}
+	if bytes.Contains(sub.Tail(), []byte("sb-0")) {
+		t.Fatalf("partial head line must be trimmed from reseeded seed: %q", sub.Tail())
 	}
 }

@@ -66,6 +66,21 @@ interface BootstrapDeps {
   fetchAllAheadBehind: () => Promise<void>
   fetchBuildInfo: () => void
   fetchStatus: (projectId: string) => void
+  /** 布局恢复存在性核实（P-20261213-1 定向修复）：批量核实候选路径在当前
+   *  项目盘面的存在性，返回按入参序筛出的存活子集——恒 200 批量端点，核实
+   *  过程零 4xx（逐路径盲开的 file-policy/file 404 由此前置消除）。核实不可用
+   *  （无项目/项目路径失效/端点失败——守卫在宿主实现内）时原样返回全量：
+   *  宁可照旧打开也绝不因一次核实失败清布局 */
+  filterExistingFiles: (paths: string[]) => Promise<string[]>
+  /** 剔除后的清单落盘（P-20261213-1 定向修复）：editor 命名空间键级补丁
+   *  （uiState patchNamespaces），仅确有剔除时被调用；未携带子字段由注册表
+   *  从基底回填——面板/分屏开合/方向/草稿等其余布局零触碰 */
+  persistPrunedEditorLayout: (patch: {
+    openFiles?: string[]
+    activeIndex?: number
+    splitFiles?: string[]
+    splitActiveFile?: string
+  }) => Promise<void>
   openFileByPath: (path: string) => Promise<void>
   openFilesCount: () => number
   setActiveFileIndex: (i: number) => void
@@ -222,16 +237,54 @@ export function useLayoutBootstrap(deps: BootstrapDeps) {
     // 串写残留）时套用会把旧项目的分支/文件套到当前项目上——典型症状是
     // 旧项目的 master 分支被带到无 master 的项目，git log 500 报"系统异常"
     const projectRestored = !!state.projectId && state.projectId === deps.currentProjectId()
+    // 布局恢复存在性核实（P-20261213-1 定向修复）：持久化清单可能残留已删除
+    // 的文件（e2e afterAll 清夹具 / agent / 外部流程删除），逐路径盲开每个缺
+    // 失项产生 file-policy + file 两个 404，切回重进项目每轮复现（合并闸
+    // instance-switch-regression 的零 API 错误不变式红）。打开前以恒 200 的
+    // 批量存在性端点一次核实主组+分屏组全部候选，缺失项剔除并把剔除后的清单
+    // 落盘；核实不可用时宿主原样返回全量（保守保留，行为与历史一致）。
+    // 约束：只删被核实不存在的条目，其余标签页/分屏/草稿/布局原样保留；
+    // 活动页索引只做剔除引起的必要平移收敛（convergeActiveIndex），严禁借机
+    // 清空或重排布局
+    const savedOpen = (projectRestored && state.editor?.openFiles) || []
+    const savedSplit = (projectRestored && state.editor?.splitOpen && state.editor.splitFiles) || []
+    const aliveSet = (savedOpen.length > 0 || savedSplit.length > 0)
+      ? new Set(await deps.filterExistingFiles([...savedOpen, ...savedSplit]))
+      : null
+    const openAlive = aliveSet ? savedOpen.filter(p => aliveSet.has(p)) : savedOpen
+    const splitAlive = aliveSet ? savedSplit.filter(p => aliveSet.has(p)) : savedSplit
+    // 剔除落盘：只在确有剔除时补发 editor 键级补丁（无剔除零写请求——恢复
+    // 链对 uiState 只读的老规矩不破）
+    if (aliveSet
+      && (openAlive.length !== savedOpen.length || splitAlive.length !== savedSplit.length)) {
+      const patch: { openFiles?: string[]; activeIndex?: number; splitFiles?: string[]; splitActiveFile?: string } = {}
+      if (openAlive.length !== savedOpen.length) {
+        patch.openFiles = openAlive
+        patch.activeIndex = convergeActiveIndex(state.editor?.activeIndex ?? -1, savedOpen, openAlive)
+      }
+      if (splitAlive.length !== savedSplit.length) {
+        patch.splitFiles = splitAlive
+        const savedSplitActive = state.editor?.splitActiveFile || ''
+        if (savedSplitActive && !aliveSet.has(savedSplitActive)) patch.splitActiveFile = ''
+      }
+      await deps.persistPrunedEditorLayout(patch)
+    }
     // 主组恢复：占位在 openFileInto 同步前缀入列（顺序即持久化序），内容异步
     // 装载——先记下全部 opens，分屏恢复等它们落地后再串行开（P-20261002-94
     // 串行约束：主组占位先行使共享对象复用生效，避免双组并发建 model 竞态）
     const mainOpens: Promise<void>[] = []
     if (projectRestored && state.editor?.openFiles?.length) {
-      for (const path of state.editor.openFiles) {
+      for (const path of openAlive) {
         mainOpens.push(deps.openFileByPath(path))
       }
-      if (state.editor.activeIndex >= 0 && state.editor.activeIndex < deps.openFilesCount()) {
-        deps.setActiveFileIndex(state.editor.activeIndex)
+      // 活跃位：无剔除沿用原值（历史语义零变化）；有剔除用收敛值（已钳进
+      // 存活清单范围）——越界收敛只此一处
+      const savedIdx = state.editor.activeIndex
+      const activeIdx = aliveSet && openAlive.length !== savedOpen.length
+        ? convergeActiveIndex(savedIdx, savedOpen, openAlive)
+        : savedIdx
+      if (activeIdx >= 0 && activeIdx < deps.openFilesCount()) {
+        deps.setActiveFileIndex(activeIdx)
       }
     }
     // 恢复分屏开合：上次分屏开着时刷新/重进恢复分屏布局（分屏组文件清单随后
@@ -248,9 +301,11 @@ export function useLayoutBootstrap(deps: BootstrapDeps) {
     // 主组 opens 全部落地（占位同步已入列，此处等内容装载收敛）后才串行开分屏
     if (mainOpens.length > 0) await Promise.allSettled(mainOpens)
     // 恢复分屏组文件清单（P-20261002-94）：开合为开且清单非空才参与（清单形状
-    // 防御在采集端；此处数组性兜底）；已删文件降级跳过 + 汇总 toast 在实现内闭环
+    // 防御在采集端；此处数组性兜底）。清单已过存在性核实（splitAlive）——已删
+    // 项不再进入恢复链；实现内「打开失败降级跳过 + 汇总 toast」保留给核实存活
+    // 但打开仍失败的残余形态（核实到打开之间的窗口）
     if (projectRestored && state.editor?.splitOpen && state.editor.splitFiles?.length) {
-      await deps.restoreSplitFiles(state.editor.splitFiles, state.editor.splitActiveFile || '')
+      await deps.restoreSplitFiles(splitAlive, state.editor.splitActiveFile || '')
     }
     // 恢复 untitled 草稿（P-20261003-97 草稿热退出）：主组/分屏恢复落地后重建
     // 草稿 tab + toast。无记录时零副作用（IndexedDB 读空即返回）
@@ -271,6 +326,21 @@ export function useLayoutBootstrap(deps: BootstrapDeps) {
     // 旧恢复段收到的只可能是恒空（或历史遗留真值——时序上 FileTreeView/TerminalView
     // 的 localStorage 恢复总是后到覆盖，终态不受影响）。恢复段与宿主桥已删，防
     // 「死恢复口」误导后来者以为该车道由 uiState 承载
+  }
+
+  /** 剔除后的活跃位收敛（P-20261213-1 定向修复）：恢复序保序剔除不打乱位置
+   *  ——活跃路径仍存活时平移量 = 其前被剔除数（即它在存活清单中的原相对位）；
+   *  活跃路径自身被剔除时同式平移后钳到存活清单末位（被关活跃签的邻位接替，
+   *  与 openfiles.removeOpenFileObject 的关闭收敛同口径）；清单全空落 -1。
+   *  仅由剔除链调用，savedIdx 本就越界时原样返回（restore 端既有越界守卫兜底） */
+  function convergeActiveIndex(savedIdx: number, saved: string[], alive: string[]): number {
+    if (savedIdx < 0 || savedIdx >= saved.length) return savedIdx
+    const aliveSet = new Set(alive)
+    let removedBefore = 0
+    for (let i = 0; i < savedIdx; i++) {
+      if (!aliveSet.has(saved[i]!)) removedBefore++
+    }
+    return Math.min(savedIdx - removedBefore, alive.length - 1)
   }
 
   // 锁定/解锁联动：锁定时关闭所有可能干扰 LockScreenOverlay 焦点的弹窗

@@ -6,6 +6,7 @@ import {
   handleUiSceneSwap, isUiSceneSwapInFlight,
 } from '@/composables/usePanelLayout'
 import { uiStateApi } from '@/api/client'
+import { useUIStateStore } from '@/stores/uiState'
 
 // per-scene 运行态快照（P-20261114-4-S1）：home/project 两张内存快照表 +
 // swap 四步序（router.afterEach 钉死「离开先采集→切指针→恢复 refs（suppress
@@ -248,7 +249,9 @@ describe('per-scene 槽位：持久化读写分槽（P-20261114-4-S2）', () => 
     setScene('home')
     mockServerData({ local: { notesView: { open: true } } })
     const panel = usePanelLayout()
-    await restoreNotesViewOnce() // 读 home 槽缺席不恢复；基底已存 notesView.open=true
+    await restoreNotesViewOnce() // 读 home 槽缺席不恢复（home 场景不读 open 槽）
+    // 基底经启动读取建立：P-20261225-1 读写分家后读取器只读化，不再顺带建基底
+    await useUIStateStore().loadState()
     vi.mocked(uiStateApi.patch).mockClear()
 
     panel.toggleNotesView()

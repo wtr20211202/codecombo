@@ -28,7 +28,7 @@ import { promptDialog } from '../../composables/useDialog'
 import { useOpsChannelState } from '../../composables/useOpsChannel'
 import { useNotesKeyboard } from '../../composables/useNotesKeyboard'
 import { useNotesPanelPresentation } from '../../composables/useNotesPanelPresentation'
-import { suggestNoteTitle } from '../../utils/noteTitle'
+import { displayNoteTitle, suggestNoteTitle } from '../../utils/noteTitle'
 import { computeAnchoredSelection } from '../../utils/notesExternalSync'
 import {
   NOTES_EXTERNAL_UPDATE, NOTES_ORIGIN_HEADER, notesOriginNonce, notesSaveUrl,
@@ -98,8 +98,9 @@ function onTrash(id: string): void {
   void notes.trashNote(id)
 }
 
-function noteTitle(n: { title: string }): string {
-  return n.title || t('notes.panel.untitled')
+/** 展示标题收口 displayNoteTitle（P-20261210-1）：空标题篇带服务端序号区分 */
+function noteTitle(n: { title: string; untitledSeq?: number }): string {
+  return displayNoteTitle(n, t)
 }
 
 function focusEditor(): void {

@@ -63,6 +63,12 @@ export const projectApi = {
   // config 可选（如终端文件链接的存在性探测传 silent：404 是预期结果，不弹错误提示）
   filePolicy: (id: string, path: string, config?: AxiosRequestConfig) =>
     api.get(`/projects/${id}/file-policy`, { params: { path }, ...config }),
+  // 批量存在性核实（P-20261213-1 定向修复）：布局恢复链打开前一次请求核实
+  // 打开清单（主组+分屏组）——恒 200 逐条布尔，缺失路径不再经 file-policy/
+  // file 逐个 404。恒 silent：端点不可达（旧版本子实例无此路由）时调用方
+  // 保守保留原清单兜底，不弹拦截器全局错误
+  filesExists: (id: string, paths: string[]) =>
+    api.post(`/projects/${id}/files/exists`, { paths }, { silent: true }),
   // 单文件/目录/多选批量下载（P-20261030-2 直链化）：取包不再走 axios blob
   //（整包进内存、1GB 级零反馈），改 utils/directDownload 构造同源直链由浏览器
   // 下载条原生承接。此处仅保留 probe（JSON 预估 + 敏感命中清单，取包前弹
@@ -259,10 +265,10 @@ export const diffApi = {
 
 // 日志
 export const logApi = {
-  // config 尾参（diffApi.getFileDiff 同款先例）：分支悬停浮窗（P-20261003-274）
-  // 以 silent 拉 hover 预览——失败只在浮窗内降级提示，不弹拦截器全局错误
-  getLog: (projectId: string, params?: { branch?: string; limit?: number; skip?: number; author?: string; since?: string; until?: string }, config?: AxiosRequestConfig) =>
-    api.get(`/projects/${projectId}/log`, { params, ...config }),
+  // config 尾参（diffApi.getFileDiff 同款先例）：分支悬停浮窗（P-20261003-274）以 silent 拉 hover 预览——失败只在浮窗内降级提示。author 多值序列化（P-20261208-1）：
+  // 数组须输出 author=A&author=B 重复键（Gin QueryArray 口径）——axios 默认 author[]= 与服务端不匹配会静默失效变无过滤（filesArchiveProbe 手工拼装同因先例）；indexes:null 只影响数组值，标量参数与单值 string 调用方形态不变
+  getLog: (projectId: string, params?: { branch?: string; limit?: number; skip?: number; author?: string | string[]; since?: string; until?: string }, config?: AxiosRequestConfig) =>
+    api.get(`/projects/${projectId}/log`, { params, paramsSerializer: { indexes: null }, ...config }),
   search: (projectId: string, query: string, branch?: string) => // branch 非空按分支收窄，缺省=--all 全分支既有口径（P-20261130-1）
     api.get(`/projects/${projectId}/log/search`, { params: branch ? { query, branch } : { query } }),
   getFileLog: (projectId: string, file: string) =>

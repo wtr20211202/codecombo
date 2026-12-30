@@ -45,3 +45,33 @@ describe('suggestNoteTitle', () => {
     expect(suggestNoteTitle('首行\r第二行')).toBe('首行')
   })
 })
+
+// ── displayNoteTitle（P-20261210-1 展示收口单一出口）：空标题篇「无标题笔记 N」
+// ——序号是数据非文案，两语同构拼接；seq 0/缺省不带尾号；有标题直出不掺缀 ──
+import { displayNoteTitle } from '@/utils/noteTitle'
+
+describe('displayNoteTitle', () => {
+  // 双语同构 t 替身：key 直译两语占位词（zh/en 键面一致性由 locales 结构测试守）
+  const tZh = (key: string) => (key === 'notes.panel.untitled' ? '无标题笔记' : `#${key}#`)
+  const tEn = (key: string) => (key === 'notes.panel.untitled' ? 'Untitled note' : `#${key}#`)
+
+  it('标题非空直出（不掺序号缀）', () => {
+    expect(displayNoteTitle({ title: '部署手册', untitledSeq: 3 }, tZh)).toBe('部署手册')
+    expect(displayNoteTitle({ title: '部署手册' }, tEn)).toBe('部署手册')
+  })
+
+  it('空标题 + seq>0：占位词 + 空格 + 序号（zh/en 两语同构）', () => {
+    expect(displayNoteTitle({ title: '', untitledSeq: 3 }, tZh)).toBe('无标题笔记 3')
+    expect(displayNoteTitle({ title: '', untitledSeq: 1 }, tEn)).toBe('Untitled note 1')
+  })
+
+  it('空标题 + seq 0/缺省：纯占位词不带尾号（存量旧数据/旧服务端回落现状）', () => {
+    expect(displayNoteTitle({ title: '', untitledSeq: 0 }, tZh)).toBe('无标题笔记')
+    expect(displayNoteTitle({ title: '' }, tEn)).toBe('Untitled note')
+    expect(displayNoteTitle({ title: '' }, tZh)).toBe('无标题笔记')
+  })
+
+  it('空库占位篇（id=default 无服务端实体）：纯占位词，无缀号', () => {
+    expect(displayNoteTitle({ title: '', untitledSeq: undefined }, tZh)).toBe('无标题笔记')
+  })
+})

@@ -418,6 +418,9 @@ func latestStallRecord() *StallRecord {
 const (
 	triggerPeriodic      = "periodic"
 	triggerStallRecovery = "stall-recovery"
+	// triggerShutdown 优雅停机的最终快照（P-20261223-8 S7②）：重启前的证据
+	// 不再只靠访问日志反推——停机写盘是显式意图，豁免 tickFresh 新鲜度闸
+	triggerShutdown = "shutdown"
 )
 
 // ── 快照文档形状（schemaVersion=1；增量契约——新字段向后兼容）──────────────
@@ -445,14 +448,30 @@ type autoSnapshotDoc struct {
 
 // autoSnapshotEvidence 快照证据子集（S1 清单 + 评审 A1 补入的两个重启清零环）
 type autoSnapshotEvidence struct {
-	GoRuntime      *GoRuntimeDoc    `json:"goruntime"`
-	Routes         *routesDoc       `json:"routes"`
-	SelfCheck      any              `json:"selfcheck"`
-	Requests       *requestsDoc     `json:"requests"`
-	HostHistory    *HostHistory     `json:"hostHistory"`
-	Stalls         *stallsDoc       `json:"stalls"`
-	GoroutineDumps []autoSnapDump   `json:"goroutineDumps"`
-	Profiles       autoSnapProfiles `json:"profiles"`
+	GoRuntime   *GoRuntimeDoc `json:"goruntime"`
+	Routes      *routesDoc    `json:"routes"`
+	SelfCheck   any           `json:"selfcheck"`
+	Requests    *requestsDoc  `json:"requests"`
+	HostHistory *HostHistory  `json:"hostHistory"`
+	// HostHistoryLong 粗粒度长环紧凑段（P-20261223-8 S7）：24h 视野，Points 是
+	// 无缩进+omitempty 的紧凑 JSON 直嵌——盘上增量百 KB 级，对 10MB × 3 份
+	// 预算的挤压可忽略
+	HostHistoryLong *autoSnapHostHistoryLong `json:"hostHistoryLong,omitempty"`
+	Stalls          *stallsDoc               `json:"stalls"`
+	GoroutineDumps  []autoSnapDump           `json:"goroutineDumps"`
+	Profiles        autoSnapProfiles         `json:"profiles"`
+}
+
+// autoSnapHostHistoryLong 粗环紧凑段（Points 为紧凑序列化的 HostHistoryPoint
+// 数组——RawMessage 直嵌，读取语义与 state/host-history.json 同形）
+type autoSnapHostHistoryLong struct {
+	Status     string          `json:"status"` // ok | skipped
+	Reason     string          `json:"reason,omitempty"`
+	IntervalMS int64           `json:"intervalMs,omitempty"`
+	Capacity   int             `json:"capacity,omitempty"`
+	Count      int             `json:"count"`
+	Points     json.RawMessage `json:"points"`
+	Note       string          `json:"note,omitempty"`
 }
 
 // autoSnapDump 内存环 dump 的落盘投影（GoroutineDump.Text 带 json:"-"——
@@ -500,6 +519,7 @@ func (s *autoSnapper) buildDoc(now time.Time, trigger string, stall *StallRecord
 	// render 函数，零复制）
 	reqDoc := requestsDocOf(now, s.red)
 	histDoc := HostHistorySnapshot()
+	histLong := hostHistoryLongSection()
 	watchDoc := stallsDocOf(now)
 	rtDoc := GoRuntimeSnapshot(collectSourceService)
 	routeDoc := RoutesSnapshot(now, collectSourceService)
@@ -532,14 +552,15 @@ func (s *autoSnapper) buildDoc(now time.Time, trigger string, stall *StallRecord
 			"Kept: last " + itoa(autoSnapKeepFiles) + " snapshots + " + itoa(autoSnapDumpKeepFiles) + " stall-time goroutine dumps, total <= " +
 			humanBytes(uint64(autoSnapMaxTotalBytes)) + " (byte cap evicts oldest first, but at least " + itoa(autoSnapMinKeepFiles) + " snapshots are always kept)",
 		Evidence: autoSnapshotEvidence{
-			GoRuntime:      &rtDoc,
-			Routes:         &routeDoc,
-			SelfCheck:      selfCheck,
-			Requests:       &reqDoc,
-			HostHistory:    &histDoc,
-			Stalls:         &watchDoc,
-			GoroutineDumps: dumps,
-			Profiles:       profiles,
+			GoRuntime:       &rtDoc,
+			Routes:          &routeDoc,
+			SelfCheck:       selfCheck,
+			Requests:        &reqDoc,
+			HostHistory:     &histDoc,
+			HostHistoryLong: histLong,
+			Stalls:          &watchDoc,
+			GoroutineDumps:  dumps,
+			Profiles:        profiles,
 		},
 	}
 
@@ -548,6 +569,7 @@ func (s *autoSnapper) buildDoc(now time.Time, trigger string, stall *StallRecord
 	addSection("state/selfcheck.json", selfCheckStatus(selfCheck), mustJSONLen(selfCheck), selfCheckReason(selfCheck))
 	addSection("state/requests.json", "ok", int64(len(mustJSON(reqDoc))), "")
 	addSection("state/host-history.json", sectionStatus(histDoc.Status), int64(len(mustJSON(histDoc))), "")
+	addSection("host-history-long", sectionStatus(histLong.Status), int64(len(histLong.Points)), hostHistoryLongReason(histLong))
 	addSection("state/stalls.json", sectionStatus(watchDoc.Status), int64(len(mustJSON(watchDoc))), "")
 	addSection("goroutine-dumps", "ok", int64(len(dumps)), fmt.Sprintf("in-memory ring snapshot (%d dumps)", len(dumps)))
 	if profiles.Heap != nil {
@@ -567,6 +589,71 @@ func (s *autoSnapper) buildDoc(now time.Time, trigger string, stall *StallRecord
 // collectSourceService 快照器的采集源标识（GoRuntimeSnapshot/RoutesSnapshot 的
 // source 参数：非 "cli" 即服务进程口径——快照器只活在服务进程内）
 const collectSourceService = "api"
+
+// hostHistoryLongSection 粗环紧凑段（未启动=skipped 占位——不装 0）
+func hostHistoryLongSection() *autoSnapHostHistoryLong {
+	intervalMS, capacity, count, pts, ok := HostHistoryLongCompact()
+	if !ok {
+		return &autoSnapHostHistoryLong{
+			Status: "skipped",
+			Reason: "coarse host-history ring not started (the sampler is started by the service lifecycle only)",
+			Points: json.RawMessage("[]"),
+		}
+	}
+	return &autoSnapHostHistoryLong{
+		Status:     "ok",
+		IntervalMS: intervalMS,
+		Capacity:   capacity,
+		Count:      count,
+		Points:     pts,
+		Note:       "compact JSON (no indent, omitempty) of the 1-minute x 24h coarse ring; same point shape as state/host-history.json",
+	}
+}
+
+func hostHistoryLongReason(h *autoSnapHostHistoryLong) string {
+	if h.Status == "skipped" {
+		return "coarse ring not started"
+	}
+	return "compact form of the 24h coarse ring (no indent, omitempty)"
+}
+
+// WriteShutdownSnapshot 优雅停机的最终快照（P-20261223-8 S7②）：在采样器仍
+// 存活时同步采一轮并落盘（trigger=shutdown）。挂点在两条停机路径（信号
+// goroutine / shutdownFn——POST /api/shutdown、页面重启、自更新重启共用）内、
+// app.Run 的 defer（StopAutoSnapshot 等）之前——停机写盘是显式意图，**豁免
+// tickFresh 新鲜度闸**（停顿刚恢复就停机时，新鲜度闸会拒写而内存态证据随之
+// 全丢）；周期设置 0（功能关）仍不写——「功能关=零写盘」契约不变。
+// 阻塞式：轻量采集（内存环截面 + 浅档案），正常亚秒级返回。
+func WriteShutdownSnapshot() {
+	autoSnapState.mu.Lock()
+	s := autoSnapState.s
+	autoSnapState.mu.Unlock()
+	if s == nil || autoSnapshotPeriodMin() <= 0 {
+		return
+	}
+	s.writeShutdownSnapshot()
+}
+
+// writeShutdownSnapshot 采集 + 原子落盘（失败只记日志——停机链不因诊断面
+// 中断）。与快照器 goroutine 并发安全：文件名带进程内单调序号不撞名，
+// sweepRetention 竞态最坏是保留计数瞬时偏差（良性）
+func (s *autoSnapper) writeShutdownSnapshot() {
+	now := s.now()
+	doc, _ := s.buildDoc(now, triggerShutdown, latestStallRecord())
+	buf, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		slogAutoSnapWarn("marshal shutdown snapshot", err)
+		return
+	}
+	buf = append(buf, '\n')
+	name := autoSnapFilePrefix + s.stamp() + autoSnapFileExt
+	if err := s.atomicWrite(filepath.Join(s.dir, name), buf); err != nil {
+		slogAutoSnapWarn("write shutdown snapshot", err)
+		return
+	}
+	s.sweepRetention()
+	slog.Info("diagnostics auto-snapshot: final snapshot written at shutdown", "file", name)
+}
 
 // captureShallowProfiles 浅文本档案：heap/goroutine 的 pprof debug=1 文本形态
 // （可线性截断），捕获后过 Redactor——与 profilesStep 的 goroutine 文本同一

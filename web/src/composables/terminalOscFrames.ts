@@ -177,18 +177,10 @@ export function splitPendingTail(buf: Uint8Array): { head: Uint8Array; tail: Uin
   const BEL = 0x07
   const N = buf.length
   // 找最后一个 ESC
-  let p = -1
-  for (let i = N - 1; i >= 0; i--) {
-    if (buf[i] === 0x1b) {
-      p = i
-      break
-    }
-  }
+  const p = buf.lastIndexOf(0x1b)
   if (p === -1) return { head: buf, tail: EMPTY_BYTES }
   // p 之后已有 BEL：p 起的帧已终结，无未完成段
-  for (let j = p + 1; j < N; j++) {
-    if (buf[j] === BEL) return { head: buf, tail: EMPTY_BYTES }
-  }
+  if (buf.indexOf(BEL, p + 1) !== -1) return { head: buf, tail: EMPTY_BYTES }
   // 任一已知帧头：完整（payload 未终结）或前缀恰截在 message 结尾 → 暂存
   for (const header of OSC_HEADERS) {
     let k = 0
@@ -270,7 +262,10 @@ export function createOscFrameReassembler(): OscFrameReassembler {
       }
       const buf = pending ? concatBytes(pending, data) : data
       const { head, tail } = splitPendingTail(buf)
-      pending = tail.length > 0 ? tail : null
+      // 短尾片不要长期持有整条 WebSocket 消息的底层缓冲区。
+      pending = tail.length > 0 ? (tail.byteLength < tail.buffer.byteLength ? tail.slice() : tail) : null
+      // 普通文本和 SGR 颜色不含 OSC 前缀。先处理跨帧尾片，避免漏掉末字节 ESC。
+      if (!hasOscPrefix(head, 0x31)) return { segments: [{ write: head, events: [] }] }
       // 按 D 帧边界分段（段边界落在帧 BEL 之后，多字节 UTF-8 不可能跨界）
       const bounds = findDFrameBoundaries(head)
       const segments: OscWriteSegment[] = []
@@ -337,6 +332,7 @@ export function normalizeOsc7Path(payload: string): string | null {
  *  快速连续 cd，最新生效）；无帧返回 null。与 parseOscEvents 同模块级解码器
  *  复用；调用点在写入段循环（seg.write 已剥离 133、OSC 7 字节完整在位） */
 export function parseOsc7Cwd(data: Uint8Array): string | null {
+  if (!hasOscPrefix(data, 0x37)) return null
   const text = sharedDecoder.decode(data)
   let last: string | null = null
   osc7Re.lastIndex = 0
@@ -345,6 +341,14 @@ export function parseOsc7Cwd(data: Uint8Array): string | null {
     if (dir) last = dir
   }
   return last
+}
+
+// 只筛除确定无目标帧的字节，完整协议判定仍由原解析器负责。
+function hasOscPrefix(data: Uint8Array, firstDigit: number): boolean {
+  for (let i = data.indexOf(0x5d); i >= 0; i = data.indexOf(0x5d, i + 1)) {
+    if (data[i - 1] === 0x1b && data[i + 1] === firstDigit) return true
+  }
+  return false
 }
 
 // ── 事件语义管线（自 useTerminalSession 原样搬运）──

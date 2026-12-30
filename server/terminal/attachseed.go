@@ -26,13 +26,15 @@ var ErrAttachReplayUnsupported = errors.New("terminal: attach replay not support
 // attachReplayer 可选能力接口：仅 tmux backend 实现（参照 Session.Redraw 的
 // 可选接口断言先例，PtyBackend 主接口不扩面、native 零触碰）
 type attachReplayer interface {
-	AttachReplay(spec SessionSpec, maxLines int) ([]byte, error)
+	AttachReplay(spec SessionSpec, maxLines, historyBudget int) ([]byte, error)
 }
 
 // AttachReplay 合成 attach 链语义的直播种子字节。tmux（持久化）会话经 backend
 // 取备屏态/光标位/历史区/可视屏并按 ComposeAttachSeed 形态合成；native 会话
-// 返回 ErrAttachReplayUnsupported（调用方回落 CaptureScrollback）
-func (s *Session) AttachReplay(maxLines int) ([]byte, error) {
+// 返回 ErrAttachReplayUnsupported（调用方回落 CaptureScrollback）。
+// historyBudget = 历史区字节预算（P-20261216-2，0=不裁；超预算自头部按行边界
+// 裁历史区，可视屏与光标结构不受伤）
+func (s *Session) AttachReplay(maxLines, historyBudget int) ([]byte, error) {
 	s.mu.Lock()
 	backend := s.backend
 	spec := s.spec
@@ -44,7 +46,7 @@ func (s *Session) AttachReplay(maxLines int) ([]byte, error) {
 	if !ok {
 		return nil, ErrAttachReplayUnsupported
 	}
-	return ar.AttachReplay(spec, maxLines)
+	return ar.AttachReplay(spec, maxLines, historyBudget)
 }
 
 // ComposeAttachSeed 把 attach 链原料合成为可直接灌进访客 xterm（convertEol:false，
@@ -63,11 +65,14 @@ func (s *Session) AttachReplay(maxLines int) ([]byte, error) {
 //
 // history/visible 为 tmux capture-pane -e -p 转储（裸 LF 分隔）；maxLines>0 时
 // 历史区防御性再裁到末尾 maxLines 行（tmux -S 已裁一道，合成器对裁剪自持，
-// 不依赖 exec 参数传值）；altOn = #{alternate_on}；cursorX/cursorY = 真实光标位
-// （0 基，负值钳 0）
-func ComposeAttachSeed(history []byte, maxLines int, visible []byte, altOn bool, cursorX, cursorY int) []byte {
+// 不依赖 exec 参数传值）；histBudget = 历史区字节预算（P-20261216-2，0=不裁）：
+// 超预算自头部按行边界裁切，可视屏与光标结构不受伤（裁历史不动可视屏）；裁点
+// 落在行首（cut 起首个 \n 之后），裁点后无 \n（超长单行）按 cut 原位保留——
+// 行完整性优先于预算硬顶，头部残行是诚实的次生代价；altOn = #{alternate_on}；
+// cursorX/cursorY = 真实光标位（0 基，负值钳 0）
+func ComposeAttachSeed(history []byte, maxLines int, visible []byte, altOn bool, cursorX, cursorY int, histBudget int) []byte {
 	seed := make([]byte, 0, len(history)+len(visible)+32)
-	seed = append(seed, normalizeCRLF(cropTailLines(history, maxLines))...)
+	seed = append(seed, normalizeCRLF(cropHeadBytes(cropTailLines(history, maxLines), histBudget))...)
 	if altOn {
 		seed = append(seed, "\x1b[?1049h\x1b[H\x1b[2J"...)
 	}
@@ -79,6 +84,26 @@ func ComposeAttachSeed(history []byte, maxLines int, visible []byte, altOn bool,
 		cursorX = 0
 	}
 	return append(seed, fmt.Sprintf("\x1b[%d;%dH", cursorY+1, cursorX+1)...)
+}
+
+// cropHeadBytes 历史区字节预算裁切（P-20261216-2 S3）：保留末尾 keep 字节，
+// 裁点自头部按行边界裁切——cut = len-keep 恰在行边界（前一字节是 \n）即原位
+// 收口；落在行中推进到其后首个 \n 之后（行首，首行完整）；其后无 \n（超长
+// 单行）按 cut 原位保留（预算让位行完整性，同 liveterm 原生环流式裁切口径）。
+// keep<=0 或 len<=keep 原样返回（0=不裁）
+func cropHeadBytes(b []byte, keep int) []byte {
+	if keep <= 0 || len(b) <= keep {
+		return b
+	}
+	cut := len(b) - keep
+	if cut > 0 && b[cut-1] != '\n' {
+		for i := cut; i < len(b); i++ {
+			if b[i] == '\n' {
+				return b[i+1:]
+			}
+		}
+	}
+	return b[cut:]
 }
 
 // normalizeCRLF 行分隔裸 LF → CRLF（种子进 convertEol:false 的 xterm，LF 只下

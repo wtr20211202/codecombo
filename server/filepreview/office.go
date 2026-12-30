@@ -59,7 +59,8 @@ func isDocx(b []byte) bool { return len(b) > 1 && b[0] == 'P' && b[1] == 'K' }
 // MediaURLs docx 渲染的子资源 URL 构造器（P-20261119-4 评审建议1：token/
 // docPath 系参数穿透换成两字段闭包注入——share/api 两侧各自包装端点形态，
 // 渲染面不再硬编码 /s/{token} 前缀）。share 侧产 /s/{token}/docx-media|embed
-// 查询形态、api 侧产 /api/projects/:id/file/media|embed 形态。
+// 查询形态；api 侧（P-20261213-2）产以 MediaBaseToken 占位的查询形态，
+// 由前端按实例上下文代入基座（服务端不感知代理前缀，见 mediabase.go）。
 type MediaURLs struct {
 	// Media docx-media 图片取数端点：入参 = zip 内 media 条目名
 	Media func(mediaName string) string
@@ -308,8 +309,9 @@ func resolveEmbedTarget(target string) string {
 }
 
 // DocxMediaURL media 端点 URL 构造器（share/api 两侧同构查询形态的唯一
-// 落字点）。endpoint = 裸端点路径（如 /s/{token}/docx-media 或
-// /api/projects/:id/file/media）；查询值经 url.QueryEscape：docPath 是
+// 落字点）。endpoint = 裸端点路径（如 /s/{token}/docx-media，或 api 侧的
+// MediaBaseToken + /projects/:id/file/media 占位形态——前端代入基座，
+// P-20261213-2）；查询值经 url.QueryEscape：docPath 是
 // 项目/分享内路径（可含中文/空格），media 是 zip 条目名（OPC 规范之外
 // 生成器可能写任意字节）——两处都不构成注入面（端点侧对 m= 做映射簿
 // 等值匹配白名单），转义只为 URL 与 HTML 属性边界完整

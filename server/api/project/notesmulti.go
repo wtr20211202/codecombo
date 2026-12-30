@@ -61,17 +61,18 @@ const notesExportNameMax = 60
 // notesMeta 列表条目（绝不内联 content——256KB×100 篇内联会拖垮面板首开，
 // 内容单篇 GET 取）
 type notesMeta struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	Tags      []string   `json:"tags,omitempty"` // 标签（P-20261112-7；无标签省字段——清单面轻量）
-	UpdatedAt time.Time  `json:"updatedAt"`
-	Size      int        `json:"size"`
-	DeletedAt *time.Time `json:"deletedAt,omitempty"` // 仅回收站视图携带
-	DeletedBy string     `json:"deletedBy,omitempty"`
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	UntitledSeq int        `json:"untitledSeq,omitempty"` // 空标题篇区分序号（P-20261210-1；0=未分配/已命名省字段）
+	Tags        []string   `json:"tags,omitempty"`        // 标签（P-20261112-7；无标签省字段——清单面轻量）
+	UpdatedAt   time.Time  `json:"updatedAt"`
+	Size        int        `json:"size"`
+	DeletedAt   *time.Time `json:"deletedAt,omitempty"` // 仅回收站视图携带
+	DeletedBy   string     `json:"deletedBy,omitempty"`
 }
 
 func toNotesMeta(n store.MultiNote) notesMeta {
-	return notesMeta{ID: n.ID, Title: n.Title, Tags: n.Tags, UpdatedAt: n.UpdatedAt, Size: n.Size(), DeletedAt: n.DeletedAt, DeletedBy: n.DeletedBy}
+	return notesMeta{ID: n.ID, Title: n.Title, UntitledSeq: n.UntitledSeq, Tags: n.Tags, UpdatedAt: n.UpdatedAt, Size: n.Size(), DeletedAt: n.DeletedAt, DeletedBy: n.DeletedBy}
 }
 
 // notesOriginHeader 笔记写请求的客户端窗口 nonce 头（P-20261111-4 S1 回声抑制）：

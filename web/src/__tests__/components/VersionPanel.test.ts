@@ -158,6 +158,23 @@ describe('VersionPanel 检查更新反馈（P-20261109-2）', () => {
     expect(findCheckButton(wrapper).text()).toBe('检查更新')
   })
 
+  it('手动检查带 force=1（P-20261223-5 S3）：绕过服务端负缓存退避窗，失败如实报错', async () => {
+    checkMock.mockResolvedValue({
+      data: { currentVersion: '0.0.1', hasUpdate: false, checkError: 'dial tcp: connection refused' },
+    })
+    const wrapper = mount(VersionPanel, { props: { buildInfo } })
+    await flushPromises()
+
+    await findCheckButton(wrapper).trigger('click')
+    await flushPromises()
+
+    // 请求参数：force=1（服务端 skipCache 口——负缓存退避窗不生效）
+    expect(checkMock).toHaveBeenCalledWith({ params: { force: 1 } })
+    // 失败如实呈现（checkError 分支），不再静默回落旧缓存
+    expect(messageMock.warning).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.version-uptodate').exists()).toBe(false)
+  })
+
   it('checking 期按钮禁用并显示「检查中…」，连点不发并发请求；返回后恢复', async () => {
     let resolveCheck: (v: unknown) => void = () => {}
     checkMock.mockImplementation(() => new Promise((resolve) => { resolveCheck = resolve }))

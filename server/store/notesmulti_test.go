@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -446,3 +447,244 @@ func TestMultiNotes_TagsDecodeFaultTolerance(t *testing.T) {
 	}
 }
 
+
+// ── 空标题篇序号（P-20261210-1）：服务端持久 seq，最低空闲复用，软删占号，
+// 存量回填取空闲最低（非天真 1,2,3）──
+
+// untitledSeqs 全局库在册篇 seq 快照（按创建入参序返回，便于逐篇断言）
+func untitledSeqOf(t *testing.T, r store.MultiNotesStore, id string) int {
+	t.Helper()
+	n, err := r.Get(store.GlobalNotesScope, id)
+	if err != nil {
+		t.Fatalf("Get %s: %v", id, err)
+	}
+	return n.UntitledSeq
+}
+
+// TestMultiNotes_UntitledSeq_AllocReleaseReuse 主干：空标题建篇得 1 递增；
+// 命名即释放（归 0）；释放后的最低号被新篇复用；有标题篇再改名不占号；
+// 空→空保存（title 显式空串）与纯内容保存（title nil）序号稳定不跳变
+func TestMultiNotes_UntitledSeq_AllocReleaseReuse(t *testing.T) {
+	r := newMultiNotesTestStore(t)
+
+	a, _ := r.Create(store.GlobalNotesScope, "", "a", nil)
+	b, _ := r.Create(store.GlobalNotesScope, "", "b", nil)
+	c, _ := r.Create(store.GlobalNotesScope, "", "c", nil)
+	if got := untitledSeqOf(t, r, a.ID); got != 1 {
+		t.Errorf("first untitled note seq = %d, want 1", got)
+	}
+	if got := untitledSeqOf(t, r, b.ID); got != 2 {
+		t.Errorf("second untitled note seq = %d, want 2", got)
+	}
+	if got := untitledSeqOf(t, r, c.ID); got != 3 {
+		t.Errorf("third untitled note seq = %d, want 3", got)
+	}
+
+	// 命名 a（空→非空）：序号释放归零
+	titled := "现在有名字了"
+	if _, err := r.Update(store.GlobalNotesScope, a.ID, &titled, "a", time.Time{}, nil); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if got := untitledSeqOf(t, r, a.ID); got != 0 {
+		t.Errorf("renamed note seq = %d, want 0 (released)", got)
+	}
+
+	// 新空标题篇复用已释放的最低号 1
+	d, _ := r.Create(store.GlobalNotesScope, "", "d", nil)
+	if got := untitledSeqOf(t, r, d.ID); got != 1 {
+		t.Errorf("new untitled note after release seq = %d, want 1 (reuse)", got)
+	}
+
+	// 空标题篇保存（title 显式携空串）：序号不动——打字不跳号（持久 seq 动机）
+	if _, err := r.Update(store.GlobalNotesScope, b.ID, new(""), "b2", time.Time{}, nil); err != nil {
+		t.Fatalf("save untitled: %v", err)
+	}
+	if got := untitledSeqOf(t, r, b.ID); got != 2 {
+		t.Errorf("untitled note seq after save = %d, want 2 (stable)", got)
+	}
+	// 纯内容保存（title nil）同口径
+	if _, err := r.Update(store.GlobalNotesScope, b.ID, nil, "b3", time.Time{}, nil); err != nil {
+		t.Fatalf("content-only save: %v", err)
+	}
+	if got := untitledSeqOf(t, r, b.ID); got != 2 {
+		t.Errorf("untitled note seq after nil-title save = %d, want 2", got)
+	}
+
+	// 改名（非空→非空）：保持 0，不占号
+	titled2 := "另一个名字"
+	if _, err := r.Update(store.GlobalNotesScope, a.ID, &titled2, "a", time.Time{}, nil); err != nil {
+		t.Fatalf("rename titled: %v", err)
+	}
+	if got := untitledSeqOf(t, r, a.ID); got != 0 {
+		t.Errorf("titled note re-rename seq = %d, want 0", got)
+	}
+
+	// 清空标题（非空→空）：重新分配——旧号早已释放，取当前空闲最低
+	//（此时 1=d、2=b、3=c 全在占，最低空闲为 4）
+	if _, err := r.Update(store.GlobalNotesScope, a.ID, new(""), "a4", time.Time{}, nil); err != nil {
+		t.Fatalf("clear title: %v", err)
+	}
+	if got := untitledSeqOf(t, r, a.ID); got != 4 {
+		t.Errorf("cleared-title note seq = %d, want 4 (lowest free, 1/2/3 all occupied)", got)
+	}
+}
+
+// TestMultiNotes_UntitledSeq_TrashOccupiesRestoreNoCollision 评审必改②：软删
+// 保留序号（回收站占号）——A(号3) 软删后建 B 不得复用 3，否则恢复 A 即两篇
+// 同号；恢复后全库 seq 仍两两不同
+func TestMultiNotes_UntitledSeq_TrashOccupiesRestoreNoCollision(t *testing.T) {
+	r := newMultiNotesTestStore(t)
+
+	a, _ := r.Create(store.GlobalNotesScope, "", "a", nil) // seq 1
+	b, _ := r.Create(store.GlobalNotesScope, "", "b", nil) // seq 2
+	c, _ := r.Create(store.GlobalNotesScope, "", "c", nil) // seq 3
+	_, _, _ = a, b, c
+
+	if err := r.SoftDelete(store.GlobalNotesScope, c.ID, "human"); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+	// 软删占号：新建不得拿 3
+	d, _ := r.Create(store.GlobalNotesScope, "", "d", nil)
+	if got := untitledSeqOf(t, r, d.ID); got != 4 {
+		t.Errorf("seq after soft-delete of #3 = %d, want 4 (trash occupies)", got)
+	}
+	// 恢复 c：与 d 无撞号
+	if err := r.Restore(store.GlobalNotesScope, c.ID); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	notes, err := r.List(store.GlobalNotesScope)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	seen := map[int]string{}
+	for _, n := range notes {
+		if n.UntitledSeq == 0 {
+			continue
+		}
+		if prev, dup := seen[n.UntitledSeq]; dup {
+			t.Fatalf("duplicate untitledSeq %d after restore: %s vs %s", n.UntitledSeq, prev, n.ID)
+		}
+		seen[n.UntitledSeq] = n.ID
+	}
+	if got := untitledSeqOf(t, r, c.ID); got != 3 {
+		t.Errorf("restored note seq = %d, want 3 (soft-delete preserves)", got)
+	}
+}
+
+// TestMultiNotes_UntitledSeq_PurgeReleases 回收站硬清空释放：软删占号 → 彻底
+// 删除后该号回到空闲池被复用（复用的第二来源）
+func TestMultiNotes_UntitledSeq_PurgeReleases(t *testing.T) {
+	r := newMultiNotesTestStore(t)
+
+	a, _ := r.Create(store.GlobalNotesScope, "", "a", nil) // seq 1
+	if err := r.SoftDelete(store.GlobalNotesScope, a.ID, "human"); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+	b, _ := r.Create(store.GlobalNotesScope, "", "b", nil)
+	if got := untitledSeqOf(t, r, b.ID); got != 2 {
+		t.Fatalf("seq with trash occupant = %d, want 2", got)
+	}
+	if err := r.Purge(store.GlobalNotesScope, a.ID); err != nil {
+		t.Fatalf("Purge: %v", err)
+	}
+	c, _ := r.Create(store.GlobalNotesScope, "", "c", nil)
+	if got := untitledSeqOf(t, r, c.ID); got != 1 {
+		t.Errorf("seq after purge = %d, want 1 (purge releases)", got)
+	}
+}
+
+// TestMultiNotes_UntitledSeq_BackfillTakesLowestFree 评审必改③：存量回填遇已
+// 占 seq 取「当前空闲最低」而非天真 1,2,3——迁移混合态（空标题篇与已分配篇
+// 并存）下天真编号必撞号。混合态由直写文档层夹具构造（notesmulti kind 字面
+// 量与既有 decode 容错测试同口径）
+func TestMultiNotes_UntitledSeq_BackfillTakesLowestFree(t *testing.T) {
+	fs := filestore.New(filepath.Join(t.TempDir(), "data"))
+	r := store.NewMultiNotesRepo(fs)
+
+	// 已分配篇占住 1、3（现役链路产出）
+	a, _ := r.Create(store.GlobalNotesScope, "", "a", nil) // seq 1
+	b, _ := r.Create(store.GlobalNotesScope, "", "b", nil) // seq 2
+	c, _ := r.Create(store.GlobalNotesScope, "", "c", nil) // seq 3
+	if got := untitledSeqOf(t, r, b.ID); got != 2 {
+		t.Fatalf("seed seq b = %d, want 2", got)
+	}
+	// 存量空标题篇 seq=0（迁移产出形态：直写文档层，createdAt 早于现役篇）
+	old := time.Now().Add(-time.Hour)
+	for i, id := range []string{"legacy-1", "legacy-2"} {
+		raw, merr := json.Marshal(store.MultiNote{
+			ID: id, Title: "", Content: "legacy " + id,
+			CreatedAt: old.Add(time.Duration(i) * time.Minute), UpdatedAt: old.Add(time.Duration(i) * time.Minute),
+		})
+		if merr != nil {
+			t.Fatalf("marshal legacy: %v", merr)
+		}
+		if err := fs.Create("notesmulti", store.GlobalNotesScope+"-"+id, raw); err != nil {
+			t.Fatalf("seed legacy doc: %v", err)
+		}
+	}
+	_ = a
+	_ = c
+
+	// 分配事件触发回填：新空标题篇进库
+	d, err := r.Create(store.GlobalNotesScope, "", "d", nil)
+	if err != nil {
+		t.Fatalf("Create (backfill trigger): %v", err)
+	}
+	// 回填结果：legacy-1 取 4、legacy-2 取 5（当前空闲最低——天真 1,2,3 会撞
+	// 已占的 1/2/3）；新篇取 6
+	if got := untitledSeqOf(t, r, "legacy-1"); got != 4 {
+		t.Errorf("legacy-1 backfilled seq = %d, want 4 (lowest free, not naive 1)", got)
+	}
+	if got := untitledSeqOf(t, r, "legacy-2"); got != 5 {
+		t.Errorf("legacy-2 backfilled seq = %d, want 5", got)
+	}
+	if got := untitledSeqOf(t, r, d.ID); got != 6 {
+		t.Errorf("new note seq = %d, want 6", got)
+	}
+	// 回填零扰动：updatedAt 不因补号漂移（清单排序键不动）
+	n, err := r.Get(store.GlobalNotesScope, "legacy-1")
+	if err != nil {
+		t.Fatalf("Get legacy-1: %v", err)
+	}
+	if !n.UpdatedAt.Equal(old) {
+		t.Errorf("backfill must not move updatedAt: got %v want %v", n.UpdatedAt, old)
+	}
+}
+
+// TestMultiNotes_UntitledSeq_ConcurrentDistinct 并发建空标题篇：锁串行下序号
+// 两两不同（唯一性硬保证），且覆盖 1..N 连续段
+func TestMultiNotes_UntitledSeq_ConcurrentDistinct(t *testing.T) {
+	r := newMultiNotesTestStore(t)
+
+	const workers = 20
+	var wg sync.WaitGroup
+	seqs := make(chan int, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			n, err := r.Create(store.GlobalNotesScope, "", "concurrent", nil)
+			if err != nil {
+				t.Errorf("Create: %v", err)
+				return
+			}
+			seqs <- n.UntitledSeq
+		}()
+	}
+	wg.Wait()
+	close(seqs)
+	seen := map[int]struct{}{}
+	for s := range seqs {
+		if s <= 0 {
+			t.Errorf("allocated seq must be positive, got %d", s)
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			t.Errorf("duplicate untitledSeq %d under concurrency", s)
+		}
+		seen[s] = struct{}{}
+	}
+	if len(seen) != workers {
+		t.Errorf("expected %d distinct seqs, got %d", workers, len(seen))
+	}
+}

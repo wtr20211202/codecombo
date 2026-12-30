@@ -11,6 +11,7 @@ import (
 
 	"codecombo/server/agentops"
 	shareapi "codecombo/server/api/share"
+	terminalapi "codecombo/server/api/terminal"
 	"codecombo/server/api/watchapi"
 	"codecombo/server/config"
 	"codecombo/server/diagnostics"
@@ -96,12 +97,43 @@ func diagFlagEnabled(raw string) bool {
 	return v == "1" || v == "true"
 }
 
-// diagExportState 导出闸门（进程级：单飞 + 冷却）。用 mutex 而非 atomic，
-// 因为「判定 + 落 lastRun」必须原子
+// diagLastRun 最近一次导出动作的结局（状态端点 lastRun 字段：只有计数与时间；
+// errCode 是稳定分类标记——agent/前端可编程分支，errMsg 经 Redactor 脱敏 +
+// 截断，无路径无令牌）
+type diagLastRun struct {
+	StartedAt  string `json:"startedAt"` // RFC3339，acquire 时刻（与冷却同基准）
+	DurationMS int64  `json:"durationMs"`
+	Bytes      int64  `json:"bytes"`
+	Entries    int    `json:"entries"`
+	// ErrCode plan_failed | write_failed | client_aborted；成功为空
+	ErrCode string `json:"errCode,omitempty"`
+	// ErrMsg 脱敏后的英文短文本，只作失败类别下的次要详情行
+	ErrMsg string `json:"errMsg,omitempty"`
+}
+
+// 导出结局的稳定分类标记（S3）：前端按类别映射 i18n 键，不直出英文错误串
+const (
+	diagRunErrPlanFailed    = "plan_failed"
+	diagRunErrWriteFailed   = "write_failed"
+	diagRunErrClientAborted = "client_aborted"
+)
+
+// diagRunOutcome 一次导出动作的结局原料（releaseDiagExport 时并入 lastRun）
+type diagRunOutcome struct {
+	bytes   int64
+	entries int
+	errCode string
+	errMsg  string
+}
+
+// diagExportState 导出闸门（进程级：单飞 + 冷却）+ 最近结局记账。用 mutex 而非
+// atomic，因为「判定 + 落 startedAt」与「结局并入 lastRun」都必须原子
 var diagExportState struct {
-	mu      sync.Mutex
-	running bool
-	lastRun time.Time
+	mu        sync.Mutex
+	running   bool
+	startedAt time.Time   // 当前/最近一次导出的开始时刻——冷却基准（acquire 即入账，既有语义）
+	lastRun   diagLastRun // 最近一次已完结导出的结局
+	hasLast   bool        // lastRun 是否已有完结记录（零值结构与「尚未跑过」不可分）
 }
 
 // acquireDiagExport 申请一次导出（ok=false 时 retryAfter>0 表示冷却剩余）
@@ -111,20 +143,33 @@ func acquireDiagExport(now time.Time) (ok bool, retryAfter time.Duration) {
 	if diagExportState.running {
 		return false, 0
 	}
-	if !diagExportState.lastRun.IsZero() {
-		if wait := diagCooldown - now.Sub(diagExportState.lastRun); wait > 0 {
+	if !diagExportState.startedAt.IsZero() {
+		if wait := diagCooldown - now.Sub(diagExportState.startedAt); wait > 0 {
 			return false, wait
 		}
 	}
 	diagExportState.running = true
-	diagExportState.lastRun = now
+	diagExportState.startedAt = now
 	return true, 0
 }
 
-func releaseDiagExport() {
+// releaseDiagExport 结束单飞并把本次结局并入 lastRun（P-20261223-2 S3）：
+// bytes/entries 由调用方计数 writer 收集，errCode/errMsg 由调用方分类脱敏；
+// startedAt/durationMs 以闸门入账为准（冷却同基准）
+func releaseDiagExport(outcome diagRunOutcome) {
 	diagExportState.mu.Lock()
+	defer diagExportState.mu.Unlock()
 	diagExportState.running = false
-	diagExportState.mu.Unlock()
+	run := diagLastRun{
+		Bytes: outcome.bytes, Entries: outcome.entries,
+		ErrCode: outcome.errCode, ErrMsg: outcome.errMsg,
+	}
+	if !diagExportState.startedAt.IsZero() {
+		run.StartedAt = diagExportState.startedAt.Format(time.RFC3339)
+		run.DurationMS = time.Since(diagExportState.startedAt).Milliseconds()
+	}
+	diagExportState.lastRun = run
+	diagExportState.hasLast = true
 }
 
 // diagMaskEnabled mask 参数语义与 servicelogs 逐字一致：缺省开，0/false 显式关
@@ -163,30 +208,99 @@ func diagLogRetentionDays() int {
 	return config.DefaultLogRetentionDays
 }
 
-// diagRuntimeInputs 运行态注入面：全部复用既有只读投影（ingress/egress/
-// selfcheck/update-status），本函数只做装配，不新造读取路径
-func diagRuntimeInputs(deep bool) *diagnostics.RuntimeInputs {
+// diagProjection 运行态注入面的单项投影（名字 + 只读采集函数 + 装配位）。
+// run 返回 error = 投影不可用（如实注记、不失败、导出照常）；超时由统一的
+// 截止包装处置（置 nil + TimedOut/Probes 记账）
+type diagProjection struct {
+	name string
+	// deepOnly 仅深度档采集（self-probe 同款）；shallow 直接跳过不计时
+	deepOnly bool
+	run      func() (any, error)
+	// assign 投影值回填 RuntimeInputs 的装配位
+	assign func(rt *diagnostics.RuntimeInputs, v any)
+}
+
+// diagStandardProjections 全量投影注册表（序 = 探针行转登序）：全部复用既有
+// 只读投影（ingress/egress/selfcheck/update-status/终端会话/share/watcher/
+// self-probe），本表只做装配，不新造读取路径
+func diagStandardProjections() []diagProjection {
+	return []diagProjection{
+		{name: "ingress", run: func() (any, error) { return IngressProjection() },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.Ingress = v }},
+		{name: "egress", run: func() (any, error) { return EgressProjection() },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.Egress = v }},
+		{name: "selfcheck", run: func() (any, error) { return SelfCheckReport(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.SelfCheck = v }},
+		{name: "updateStatus", run: func() (any, error) { return updateStatusData(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.UpdateStatus = v }},
+		{name: "terminalSessions", run: func() (any, error) { return diagTerminalSessions(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.TerminalSessions = v }},
+		// 运行态子健康（P-20261124-1 S1⑥）：share 全阶段计时 + watcher 统计。
+		// 两者都由各自包/桥导出「无 token/无路径」的计数面；未装配时各自写 skipped
+		{name: "shareHealth", run: func() (any, error) { return shareapi.ShareHealthStats(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.ShareHealth = v }},
+		{name: "watcher", run: func() (any, error) { return watchapi.WatcherStats(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.Watcher = v }},
+		// 终端 WS 回放计时（P-20261223-8 S4）：api/terminal 包内存环的只读快照
+		// （字节/帧数/耗时，无会话 id 无输出字节）
+		{name: "wsAttach", run: func() (any, error) { return terminalapi.WSAttachStatsSnapshot(), nil },
+			assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.WSAttach = v }},
+		{name: "selfProbe", deepOnly: true, run: func() (any, error) {
+			_, tlsOn, host, port := diagnosticsTLSSnapshot()
+			return runSelfProbe(host, port, tlsOn), nil
+		}, assign: func(rt *diagnostics.RuntimeInputs, v any) { rt.SelfProbe = v }},
+	}
+}
+
+// diagProjectionsFor 投影清单供给（测试可整表替换——注入慢投影验证有界闸）
+var diagProjectionsFor = diagStandardProjections
+
+// diagProjectionTimeout 单项投影上限（P-20261223-2 S1）：任一投影读盘慢都不得
+// 把单飞闸占住超过这个时长（用户 12-21 实况：无界投影把闸占住 35 分钟、
+// 14 次重试全 409、应用一直显示「已开始」）
+const diagProjectionTimeout = 5 * time.Second
+
+// diagRuntimeInputs 运行态注入面：每项投影经截止时间包装执行（单项上限
+// diagProjectionTimeout 且不越过整包 Deadline）——超时项置 nil、名字记进
+// TimedOut、耗时记进 Probes（S2：orchestrate 建表后转登 runtime:<name> 探针行）。
+// deadline 零值（非导出调用方）退化为单项 5s 上限
+func diagRuntimeInputs(deep bool, deadline time.Time) *diagnostics.RuntimeInputs {
 	rt := &diagnostics.RuntimeInputs{}
-	if p, err := IngressProjection(); err == nil {
-		rt.Ingress = p
-	} else {
-		rt.Notes = append(rt.Notes, "ingress projection unavailable: "+err.Error())
-	}
-	if p, err := EgressProjection(); err == nil {
-		rt.Egress = p
-	} else {
-		rt.Notes = append(rt.Notes, "egress projection unavailable: "+err.Error())
-	}
-	rt.SelfCheck = SelfCheckReport()
-	rt.UpdateStatus = updateStatusData()
-	rt.TerminalSessions = diagTerminalSessions()
-	// 运行态子健康（P-20261124-1 S1⑥）：share 全阶段计时 + watcher 统计。
-	// 两者都由各自包/桥导出「无 token/无路径」的计数面；未装配时各自写 skipped
-	rt.ShareHealth = shareapi.ShareHealthStats()
-	rt.Watcher = watchapi.WatcherStats()
-	if deep {
-		_, tlsOn, host, port := diagnosticsTLSSnapshot()
-		rt.SelfProbe = runSelfProbe(host, port, tlsOn)
+	for _, proj := range diagProjectionsFor() {
+		if proj.deepOnly && !deep {
+			continue
+		}
+		start := time.Now()
+		itemDeadline := start.Add(diagProjectionTimeout)
+		if !deadline.IsZero() && itemDeadline.After(deadline) {
+			itemDeadline = deadline
+		}
+		// 投影结果经包装结构携带——区分「投影报了不可用」与「值为 nil」，
+		// error 路径如实注记（同既有「… projection unavailable: …」口径）
+		type projOutcome struct {
+			v   any
+			err error
+		}
+		out, timedOut := diagnostics.RunDeadline(itemDeadline, func() projOutcome {
+			v, err := proj.run()
+			return projOutcome{v: v, err: err}
+		})
+		elapsed := time.Since(start).Milliseconds()
+		if timedOut {
+			rt.TimedOut = append(rt.TimedOut, proj.name)
+			rt.Probes = append(rt.Probes, diagnostics.RuntimeProbe{
+				Name: proj.name, DurationMS: elapsed, Status: string(diagnostics.ProbeTimeout),
+			})
+			continue
+		}
+		rt.Probes = append(rt.Probes, diagnostics.RuntimeProbe{
+			Name: proj.name, DurationMS: elapsed, Status: string(diagnostics.ProbeOK),
+		})
+		if out.err != nil {
+			rt.Notes = append(rt.Notes, proj.name+" projection unavailable: "+out.err.Error())
+			continue
+		}
+		proj.assign(rt, out.v)
 	}
 	return rt
 }
@@ -319,7 +433,20 @@ func DiagnosticsExport(c *gin.Context) {
 	opts.AutoSnapshot = diagAutoSnapshotEnabled(c.Query("autoSnapshot"))
 
 	maskOn := opts.Mask
+	// 预算与请求 ctx 在取闸之前建立（P-20261223-2 S1）：单飞闸持有时长 =
+	// 运行态注入 + Plan 采集 + zip 写出，三者共用同一 Deadline——闸不再被
+	// 无界读盘占住，期间的重试不再必然 409（用户 12-21 实况：闸被占 35 分钟、
+	// 14 次重试全 409、应用一直显示「已开始」）
+	budget := diagExportBudget
+	if deep {
+		budget = diagDeepBudget
+	}
 	now := time.Now()
+	opts.Now = now
+	opts.Deadline = now.Add(budget)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), budget)
+	defer cancel()
+
 	ok, retryAfter := acquireDiagExport(now)
 	if !ok {
 		if retryAfter > 0 {
@@ -336,20 +463,17 @@ func DiagnosticsExport(c *gin.Context) {
 		})
 		return
 	}
-	defer releaseDiagExport()
+	var outcome diagRunOutcome
+	defer func() { releaseDiagExport(outcome) }()
 
-	budget := diagExportBudget
-	if deep {
-		budget = diagDeepBudget
-	}
-	opts.Now = now
-	opts.Deadline = now.Add(budget)
-	opts.Runtime = diagRuntimeInputs(deep)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), budget)
-	defer cancel()
+	// 运行态注入面：逐项 5s 截止包装（S1）——超时项置 nil 并记 TimedOut/Probes，
+	// renderRuntime 对其写显式 skipped 占位（runtime.json 不再静默省略键），导出照常
+	opts.Runtime = diagRuntimeInputs(deep, opts.Deadline)
 
 	bundle, err := diagnostics.Plan(ctx, opts)
 	if err != nil {
+		outcome.errCode = diagRunErrPlanFailed
+		outcome.errMsg = diagSanitizeErrMsg(err.Error(), opts)
 		c.JSON(http.StatusInternalServerError, gin.H{"err": "internal", "msg": err.Error()})
 		return
 	}
@@ -362,12 +486,22 @@ func DiagnosticsExport(c *gin.Context) {
 
 	cw := &diagCountWriter{w: c.Writer}
 	writeErr := bundle.WriteZip(cw)
+	outcome.bytes = cw.n
+	outcome.entries = len(bundle.Manifest.Entries)
 	// browser=off|absent|attached 是关联态元数据不是内容（P-20261126-2 S2：
 	// 审计沿用 diagnostics.export 只记字节/条目口径）
 	detail := fmt.Sprintf("bytes=%d entries=%d days=%d mask=%t deep=%t cpu=%t browser=%s termEvents=%s", cw.n, len(bundle.Manifest.Entries), opts.LogDays, maskOn, deep, cpuProfile, clientReportMarker, terminalEventsMarker)
 	if writeErr != nil {
-		// 流式输出中途失败（客户端断开/磁盘读错）：已写字节无法撤回，只能断连；
-		// 审计按 failure 入账——「导出动作发生过」比结果更重要
+		// 流式输出中途失败：已写字节无法撤回，只能断连；审计按 failure 入账
+		//——「导出动作发生过」比结果更重要。结局分类（S3）：客户端断开
+		//（下载条「网站出了问题」的服务端真身）与真实写盘失败分开记账——
+		// 前者重试通常有效，后者多半是磁盘/权限问题
+		if c.Request.Context().Err() != nil {
+			outcome.errCode = diagRunErrClientAborted
+		} else {
+			outcome.errCode = diagRunErrWriteFailed
+		}
+		outcome.errMsg = diagSanitizeErrMsg(writeErr.Error(), opts)
 		middleware.AuditAppend(c, store.AuditEvent{
 			Action: store.AuditDiagnosticsExport,
 			Result: store.AuditResultFailure,
@@ -397,13 +531,76 @@ func (d *diagCountWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// diagErrMsgMaxRunes 状态端点 errMsg 的长度上限（短文本详情行，非完整错误串）
+const diagErrMsgMaxRunes = 240
+
+// diagSanitizeErrMsg 状态端点 errMsg 的收口：既有 Redactor 逐行脱敏（token 遮蔽
+// + $DATA_DIR/~ 路径归一，与导出内容同口径）+ 截断短文本——errCode 才是稳定
+// 分类，文本只作次要详情，绝不携带路径/令牌
+func diagSanitizeErrMsg(msg string, opts diagnostics.Options) string {
+	red := diagnostics.NewRedactor(opts.DataDir, opts.Mask)
+	s := red.Line(msg)
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) > diagErrMsgMaxRunes {
+		runes = runes[:diagErrMsgMaxRunes]
+	}
+	return string(runes)
+}
+
+// DiagnosticsExportStatusReport GET /api/system/diagnostics/export/status 的
+// 响应体：只有计数与时间（无路径无令牌；errMsg 经 Redactor 脱敏 + 截断）
+type DiagnosticsExportStatusReport struct {
+	// Running 单飞闸是否被占
+	Running bool `json:"running"`
+	// StartedAt 运行中才有（acquire 时刻，RFC3339）；空闲省略
+	StartedAt string `json:"startedAt,omitempty"`
+	// ElapsedMS 运行中 = now-startedAt；空闲 = 0
+	ElapsedMS int64 `json:"elapsedMs"`
+	// CooldownRemainingMS 与 acquireDiagExport 同口径（startedAt 基准）；
+	// 仅闸门空闲时有意义（运行中是 409-busy，不走冷却），无冷却 = 0
+	CooldownRemainingMS int64 `json:"cooldownRemainingMs"`
+	// LastRun 最近一次已完结导出的结局；尚无完结记录（进程启动后没跑过）缺席
+	LastRun *diagLastRun `json:"lastRun,omitempty"`
+}
+
+// DiagnosticsExportStatus GET /api/system/diagnostics/export/status —— 导出状态
+// 只读面（P-20261223-2 S3）：前端排队等待与成败如实提示的数据源，agent 亦可据
+// lastRun.errCode/durationMs 判断导出成败。与导出同鉴权组（router.go 组中间件
+// 四件套），不占单飞/冷却（只读快照），Cache-Control: no-store（状态面禁缓存）
+func DiagnosticsExportStatus(c *gin.Context) {
+	diagExportState.mu.Lock()
+	running := diagExportState.running
+	startedAt := diagExportState.startedAt
+	var lastRun *diagLastRun
+	if diagExportState.hasLast {
+		lr := diagExportState.lastRun
+		lastRun = &lr
+	}
+	diagExportState.mu.Unlock()
+
+	now := time.Now()
+	report := DiagnosticsExportStatusReport{Running: running}
+	if running && !startedAt.IsZero() {
+		report.StartedAt = startedAt.Format(time.RFC3339)
+		report.ElapsedMS = now.Sub(startedAt).Milliseconds()
+	}
+	if !running && !startedAt.IsZero() {
+		if wait := diagCooldown - now.Sub(startedAt); wait > 0 {
+			report.CooldownRemainingMS = wait.Milliseconds()
+		}
+	}
+	report.LastRun = lastRun
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{"data": report})
+}
+
 func init() {
 	// 智能体手册登记：诊断包导出是 agent 排障的「打包一切」原语（比逐个
 	// curl 更省往返，且离线 CLI 形态覆盖服务起不来）。Order 23 紧随 server-logs
 	// （22）——同属本机观测/排障面
 	agentops.RegisterSection(agentops.Section{
 		ID: "diagnostics", Title: "诊断包（一站式排障）", Order: 23,
-		Summary: "GET /api/system/diagnostics/export 导出诊断 zip（全模块按日日志+更新链日志+dsh-web.log+crash.log+平台基线+**平台深度采样**+**v2 取证**〔慢请求/停顿时间线 requests·stalls·slow-requests、宿主/进程态 host·host-history、Go 运行时快照+趋势 goruntime、路由热点聚合 routes、证书/网络 tls·net·self-probe、日志增长 large-files·dsh-summary、逐探针 collection-report；deep=1 另有 pprof 档案 profiles/*（cpu=1 追加 5s CPU 档）〕+存储统计+终端会话摘要，逐行脱敏、凭据路径硬拒）；probe=1 先看体量；服务起不来时用 `codecombo diagnostics --out x.zip` 同一收集器",
+		Summary: "GET /api/system/diagnostics/export 导出诊断 zip（全模块按日日志+更新链日志+dsh-web.log+crash.log+平台基线+**平台深度采样**+**v2 取证**〔慢请求/停顿时间线 requests·stalls·slow-requests、宿主/进程态 host·host-history、Go 运行时快照+趋势 goruntime、路由热点聚合 routes、证书/网络 tls·net·self-probe、日志增长 large-files·dsh-summary、逐探针 collection-report；deep=1 另有 pprof 档案 profiles/*（cpu=1 追加 5s CPU 档）〕+存储统计+终端会话摘要，逐行脱敏、凭据路径硬拒）；probe=1 先看体量；GET /api/system/diagnostics/export/status 只读查询导出运行态/冷却/上次结局（lastRun.errCode/durationMs 判成败，不占闸）；服务起不来时用 `codecombo diagnostics --out x.zip` 同一收集器",
 		Body: `用户报「服务不对/升级失败/没日志」时，先拉一个诊断包再问细节——比逐个
 端点拼证据少一半往返，且包内 README 说明脱敏边界与阅读顺序。
 性能取证（「为什么慢、什么在吃资源、优化哪里」）：goruntime.json（GC/堆/协程
@@ -418,7 +615,12 @@ func init() {
   - deep=1 深度取证（约 30s；self-probe/TLS 全窗/dmesg/pprof 档案；导出路由豁免 WriteTimeout）
   - cpu=1  仅 deep 生效：追加 5s CPU 档案 profiles/cpu（采导出窗口内 5s、含导出
            自身 CPU；预算不延长，与采集重叠执行）
-  - 单飞互斥（并发 409）+ 30s 冷却（429 + Retry-After）
+  - 单飞互斥（并发 409）+ 30s 冷却（429 + Retry-After）；运行态注入逐项 5s 有界
+    （P-20261223-2：慢投影不再占住闸——超时项在 runtime.json 为 skipped 占位、
+    collection-report 的 runtime:<name> 行 status=timeout 可查）
+  - GET /api/system/diagnostics/export/status 只读查询 {running, elapsedMs,
+    cooldownRemainingMs, lastRun{startedAt,durationMs,bytes,entries,errCode,errMsg}}
+    ——errCode: plan_failed|write_failed|client_aborted（空=成功）；不占闸不占冷却
   - 每次导出成功/失败都入审计（action=diagnostics.export，Detail 只记字节/条目/天数/遮蔽/deep/cpu）
 
 包内容：manifest.json（每条目 present/truncated/absent/derived/omitted/denied

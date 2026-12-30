@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codecombo/server/sysinfo"
 	"codecombo/server/update"
 )
 
@@ -252,40 +253,17 @@ func linuxMachineMemory(red *Redactor) *MemorySample {
 	return &mem
 }
 
-// parseMeminfo MemTotal/MemAvailable（/proc/meminfo 的 kB 单位）
+// parseMeminfo MemTotal/MemAvailable（/proc/meminfo 的 kB 单位）。解析委托
+// sysinfo.ParseMeminfo（P-20261212-1 单一出处收敛：诊断包与系统监控共用
+// 同一解析器，签名与 note 文案不变，platform_deep_test.go 直测口径原样）
 func parseMeminfo(text string) (MemorySample, string) {
-	var mem MemorySample
-	var kBAvail, kBFree uint64
-	for _, line := range strings.Split(text, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch fields[0] {
-		case "MemTotal:":
-			mem.TotalMB = kb / 1024
-		case "MemAvailable:":
-			kBAvail = kb
-		case "MemFree:":
-			kBFree = kb
-		}
+	total, avail, note := sysinfo.ParseMeminfo(text)
+	mem := MemorySample{
+		TotalMB:     total / 1024 / 1024,
+		AvailableMB: avail / 1024 / 1024,
+		Note:        note,
 	}
-	// MemAvailable 缺失（老内核 <3.14）才回落 MemFree，并显式标注口径
-	if kBAvail == 0 {
-		kBAvail = kBFree
-		if kBFree > 0 {
-			mem.Note = "MemAvailable missing (kernel < 3.14) — available falls back to MemFree"
-		}
-	}
-	mem.AvailableMB = kBAvail / 1024
-	if mem.TotalMB == 0 {
-		mem.Note = joinNote(mem.Note, "MemTotal not found in /proc/meminfo")
-	}
-	return mem, mem.Note
+	return mem, note
 }
 
 // memoryFromSample 取命令表里的内存命令结果（同一次执行，不重复 spawn）

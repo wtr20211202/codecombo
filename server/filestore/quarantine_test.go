@@ -217,3 +217,39 @@ func TestQuarantineKeepsEvidenceInList(t *testing.T) {
 		t.Fatalf("evidence file must be kept, got %v", quarantined)
 	}
 }
+
+// TestQuarantineRelaxedKindZeroLength 放宽档 kind 的崩溃自愈（P-20261223-4）：
+// uistate/uisnap 写入跳过 fsync 后，崩溃可能留下零长文档（数据块未持久化而
+// rename 目录项已可见）——既有隔离面必须兜住：Get 得 not-found 且改名
+// .corrupt-* 留证，读端（UIState.Get / UISnap.GetAlive 按 not-found 回默认）
+// 据此回落默认布局；下一次写覆盖式重建（自愈闭环）
+func TestQuarantineRelaxedKindZeroLength(t *testing.T) {
+	logs := captureLogs(t)
+	dir := t.TempDir()
+	s := filestore.New(dir)
+	writeCorrupt(t, dir, "uistate", "default", "") // 零长文件形态（崩溃残留）
+	writeCorrupt(t, dir, "uisnap", "default", "")
+
+	for _, kind := range []string{"uistate", "uisnap"} {
+		if _, err := s.Get(kind, "default"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("Get zero-length %s: want ErrNotFound, got %v", kind, err)
+		}
+		if _, err := os.Stat(docPath(dir, kind, "default")); !os.IsNotExist(err) {
+			t.Fatalf("%s zero-length file must be renamed away, stat err=%v", kind, err)
+		}
+		if quarantined := corruptFiles(t, dir, kind, "default"); len(quarantined) != 1 {
+			t.Fatalf("%s: want exactly one .corrupt-* file, got %v", kind, quarantined)
+		}
+	}
+	if !strings.Contains(logs(), "corrupt document quarantined") {
+		t.Fatalf("want quarantine Warn, got: %s", logs())
+	}
+
+	// 自愈闭环：隔离空位上重建（Create 可用），读回一致
+	if err := s.Create("uistate", "default", []byte(`{"inst":{"ns":{"v":1}}}`)); err != nil {
+		t.Fatalf("Create after quarantine: %v", err)
+	}
+	if got, err := s.Get("uistate", "default"); err != nil || string(got) != `{"inst":{"ns":{"v":1}}}` {
+		t.Fatalf("Get after rebuild: %q, %v", got, err)
+	}
+}

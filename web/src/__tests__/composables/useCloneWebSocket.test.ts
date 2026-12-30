@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import i18n from '@/i18n'
 import { getUnlockToken, setUnlockToken } from '@/stores/lock'
+import { setInstanceContext } from '@/api/http'
 import {
   parseCloneProgress,
   getCloneWSUrl,
@@ -43,6 +44,8 @@ describe('useCloneWebSocket', () => {
   })
 
   afterEach(() => {
+    // 实例上下文是模块级注入口：远程用例后复位，避免泄入后续用例
+    setInstanceContext(null, false)
     vi.restoreAllMocks()
   })
 
@@ -70,6 +73,20 @@ describe('useCloneWebSocket', () => {
       const url = getCloneWSUrl('task-123')
       expect(url).toMatch(/^ws:\/\//)
       expect(url).toContain('/ws/clone/task-123')
+    })
+
+    it('远程上下文：落 /ws/proxy/<id>/clone/<id>（P-20261213-1 随当前实例）', () => {
+      setInstanceContext('inst-3', true)
+      const url = getCloneWSUrl('task-123')
+      expect(url).toMatch(/^ws:\/\//)
+      expect(url).toContain('/ws/proxy/inst-3/clone/task-123')
+      // 代理形态不包含本机路径段（避免正则宽松造成假绿）
+      expect(url).not.toContain('/ws/clone/')
+    })
+
+    it('远程标记但缺实例 id：回落本机路径（不可构造代理 URL，同 axios 拦截器守卫）', () => {
+      setInstanceContext(null, true)
+      expect(getCloneWSUrl('task-123')).toContain('/ws/clone/task-123')
     })
   })
 

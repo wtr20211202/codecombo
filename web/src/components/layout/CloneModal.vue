@@ -160,6 +160,9 @@ async function handleClone() {
   <n-modal
     v-model:show="modelShow"
     preset="dialog"
+    class="workspace-form-dialog"
+    :show-icon="false"
+    style="width: var(--modal-w-md); max-width: 94vw"
     :title="t('layout.cloneTitle')"
     :mask-closable="false"
     @positive-click="handleClone"
@@ -169,6 +172,7 @@ async function handleClone() {
         <div class="clone-url-row">
           <n-input
             v-model:value="cloneUrl"
+            :input-props="{ 'aria-label': t('layout.repoUrl') }"
             :placeholder="t('layout.repoUrlPlaceholder')"
             :disabled="cloneRunning"
           />
@@ -195,6 +199,7 @@ async function handleClone() {
       <n-form-item :label="t('layout.targetDir')" :show-feedback="!dirError">
         <n-input
           v-model:value="cloneDir"
+          :input-props="{ 'aria-label': t('layout.targetDir') }"
           :placeholder="t('layout.targetDirPlaceholder')"
           :disabled="cloneRunning"
           @update:value="dirError = ''"
@@ -224,6 +229,7 @@ async function handleClone() {
         <n-input
           v-else
           v-model:value="cloneBranch"
+          :input-props="{ 'aria-label': t('layout.branchOptional') }"
           :placeholder="t('layout.branchPlaceholder')"
           :disabled="cloneRunning"
         />

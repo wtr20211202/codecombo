@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { ref, nextTick } from 'vue'
+import { effectScope, ref, nextTick } from 'vue'
 
 // mock browseApi.list，避免真实网络请求
 const listMock = vi.fn()
@@ -16,6 +16,22 @@ describe('usePathBrowse', () => {
   })
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('关闭后不接受迟到的目录响应，卸载取消联想', async () => {
+    const path = ref('/home')
+    const scope = effectScope()
+    const browse = scope.run(() => usePathBrowse(path))!
+    listMock.mockResolvedValue({ current: '/home', data: [{ name: 'x', path: '/home/x' }] })
+    browse.handleBrowse()
+    browse.closeBrowse()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(browse.browseDirs.value).toEqual([])
+    path.value = '/home/x'
+    await nextTick()
+    scope.stop()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(listMock).toHaveBeenCalledTimes(1)
   })
 
   it('250ms 防抖后才请求联想', async () => {

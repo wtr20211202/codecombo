@@ -153,8 +153,12 @@ test.describe('安全事件审计日志', () => {
     // rid 注入（P-20261006-53）：失败解锁的审计行带请求关联短码列
     //（audit-rid，ErrorLogList 同款 data-testid 模式），且行内出现与该请求
     // 响应头 X-Request-Id 同值的短码（= 访问日志行尾 rid=，三方对齐的可执行
-    // 断言；头捕获失败时退化为仅格式断言，不因监听时序抖动误报）
-    await expect(unlockFailRows(page).first().getByTestId('audit-rid')).toHaveText(/^[0-9a-f]{16}$/)
+    // 断言；头捕获失败时退化为仅格式断言，不因监听时序抖动误报）。
+    // 格式断言 = 服务端 middleware.RequestID 的合法 id 口径（8~64 位，字母
+    // 数字加连字符下划线，requestid.go requestIDRe）——P-20261124-2 起前端
+    // 自带 sc- 前缀的 X-Request-Id（diagSanitize.ts newClientRequestId），
+    // 服务端对合法上游号原样沿用，页面请求号不再恒为 16 位纯 hex
+    await expect(unlockFailRows(page).first().getByTestId('audit-rid')).toHaveText(/^[0-9A-Za-z_-]{8,64}$/)
     if (failUnlockRid) {
       await expect(unlockFailRows(page).filter({ hasText: failUnlockRid }).first()).toBeVisible({ timeout: 5000 })
     }

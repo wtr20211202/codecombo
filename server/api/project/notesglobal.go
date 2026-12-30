@@ -66,9 +66,12 @@ func init() {
 	agentops.RegisterSection(agentops.Section{
 		ID: "notes-global", Title: "笔记库（人机共享 notepad，项目无关）", Order: notesManualOrder,
 		Summary: "唯一笔记库全 CRUD（/api/notes 族）：接手项目先按「[项目名]」标题前缀或标签搜交接篇（GET /api/notes?tag=<标签>）；任务终态结论沉淀进「[项目名] 交接」单篇（找到即追加、没有才新建，建议携 tags:[\"<项目名>\"]）",
-		Body: ` - GET    /api/notes                    在册篇清单 [{id,title,tags,updatedAt,size}]
+		Body: ` - GET    /api/notes                    在册篇清单 [{id,title,untitledSeq,tags,updatedAt,size}]
                                                        （updatedAt 降序；绝不内联 content；无标签
-                                                        篇省 tags 字段）
+                                                        篇省 tags 字段；untitledSeq 空标题篇区分
+                                                        序号 P-20261210-1——建 N 篇空标题篇可按
+                                                        seq 精确引用，命名即释放、软删保留、
+                                                        最低空闲复用；建/读/存响应全量同携）
 - GET    /api/notes?tag=<标签>         按标签过滤（精确匹配；可与 ?trash=1 叠加——
                                                        回收站清单同样按标签过滤）
 - GET    /api/notes?trash=1            回收站视图（软删篇，携 deletedAt/deletedBy）

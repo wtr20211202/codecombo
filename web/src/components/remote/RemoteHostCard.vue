@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { NButton, NIcon, NDropdown } from 'naive-ui'
 import type { DropdownMixedOption } from 'naive-ui/es/dropdown/src/interface'
 import { TerminalOutline, EllipsisHorizontalOutline, FolderOpenOutline } from '@vicons/ionicons5'
 import { useI18n } from '../../composables/useI18n'
+import { REMOTE_HOST_DND_MIME } from '../../utils/remoteTreeOrder'
 
 /**
  * 远程主机卡片（P-20261030-3 密度重塑终态）：单行紧凑形态——状态点 + 名称主显 +
  * 地址次显灰显，其余信息（凭据/协议/路径等）全收进编辑弹窗（点击卡片打开，
  * 弹窗为唯一详情面）。开终端 / 文件管理等动作走 hover 显现的快捷钮与「⋯」菜单
- * （不占纵向空间）。纯展示 + 事件外抛（开终端、菜单选择、拖拽源、右键菜单），
- * 状态由宿主持有。
+ * （不占纵向空间）。纯展示 + 事件外抛（开终端、菜单选择、拖拽源、右键菜单、
+ * 卡间拖拽落位 P-20261216-1），状态由宿主持有。
  */
 const props = defineProps<{
   host: { id: string; name: string; host: string; port: number; user: string; protocol?: string }
@@ -25,6 +26,8 @@ const emit = defineEmits<{
   (e: 'open', hostId: string): void
   (e: 'select', payload: { hostId: string; key: string }): void
   (e: 'dragstart', payload: { hostId: string; event: DragEvent }): void
+  (e: 'drop-host', payload: { hostId: string; event: DragEvent }): void
+  (e: 'dragend'): void
   (e: 'ctx', payload: { hostId: string; event: MouseEvent }): void
 }>()
 
@@ -47,14 +50,44 @@ function onCardClick() {
 function onDragStart(e: DragEvent) {
   emit('dragstart', { hostId: props.host.id, event: e })
 }
+
+// ============== 卡间拖拽落位（P-20261216-1） ==============
+// 显式事件外抛（与 dragstart/ctx 同惯例，不靠 attrs 透传）：仅主机源自报 MIME
+// 认领（组源拖拽卡不是落点——组不进组）；drop 认领/不认领都不吞源（不清宿主
+// 拖拽态），宿主按「认领即先清源再变更」契约处理，外层 .host-group/.host-tree
+// 落点随后冒泡到时源已空=幂等无害
+const dropTarget = ref(false)
+
+function onCardDragOver(e: DragEvent) {
+  if (!e.dataTransfer?.types.includes(REMOTE_HOST_DND_MIME)) return
+  e.preventDefault()
+  dropTarget.value = true
+}
+
+function onCardDragLeave() {
+  dropTarget.value = false
+}
+
+function onCardDrop(e: DragEvent) {
+  dropTarget.value = false
+  // 仅主机源认领（组源卡不是落点——dragover 已拒绝）——组源拖拽的 drop 冒泡
+  // 不在此吞源，继续上抛外层落点按各自守卫处置
+  if (!e.dataTransfer?.types.includes(REMOTE_HOST_DND_MIME)) return
+  emit('drop-host', { hostId: props.host.id, event: e })
+}
 </script>
 
 <template>
   <div
     class="host-card"
     draggable="true"
+    :class="{ 'is-drop-target': dropTarget }"
     @click="onCardClick"
     @dragstart="onDragStart"
+    @dragover="onCardDragOver"
+    @dragleave="onCardDragLeave"
+    @drop="onCardDrop"
+    @dragend="emit('dragend')"
     @contextmenu.prevent="emit('ctx', { hostId: host.id, event: $event })"
   >
     <span
@@ -138,6 +171,11 @@ function onDragStart(e: DragEvent) {
 }
 .host-card:hover {
   border-color: var(--brand-accent);
+}
+/* 卡间拖拽落点视觉反馈（P-20261216-1）：虚线描边即「松手插入本卡之前」 */
+.host-card.is-drop-target {
+  border-color: var(--brand-accent);
+  border-style: dashed;
 }
 .host-status {
   width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;

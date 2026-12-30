@@ -123,10 +123,19 @@ const displayUrl = computed(() => targetUrl.value.replace(/([?&])token=[^&]*/, '
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
+// 版本检查错峰（P-20261223-7）：不再 onMounted 与 iframe 加载同时开跑（服务端
+// /versions 现跑要派生 2~3 个 npm/node 进程，与 dsh 冷启动抢 CPU/磁盘——用户
+// 虚拟机实测面板半天进不去）。probeAndLoad 周期置位待查标记，iframe load 与
+// 8s 兜底二者先到者触发一次；此时 dsh 进程已起来，npm 的资源竞争不再落在
+// 启动窗口上。iframe load 在切换目标/Ctrl+R 时会再触发——每次触发皆可（服务
+// 端已缓存常态毫秒级，composable 侧 6h 窗口内还会跳过重复请求）
+let versionCheckPending = false
+
 let probeSeq = 0
 async function probeAndLoad() {
   const seq = ++probeSeq
   loading.value = true
+  versionCheckPending = true
   try {
     const res = (await settingsApi.dshToolInfo(
       activeTargetId.value ? { target: activeTargetId.value } : undefined,
@@ -160,8 +169,13 @@ async function probeAndLoad() {
     if (d.tlsServedOnce !== undefined) tlsServedOnce.value = !!d.tlsServedOnce
     lastConfigFp.value = `${d.exposeAll}|${d.degraded}`
     iframeKey.value++ // 重载 iframe（保活场景下仅手动刷新/重试时触发）
-    // iframe 实际加载完成由 @load 复位 loading；8s 超时兜底防白屏无反馈
-    window.setTimeout(() => { if (seq === probeSeq) loading.value = false }, 8000)
+    // iframe 实际加载完成由 @load 复位 loading（并触发错峰版本检查）；8s 超时
+    // 兜底防白屏无反馈，同为版本检查的触发点（二者先到者触发一次）
+    window.setTimeout(() => {
+      if (seq !== probeSeq) return
+      loading.value = false
+      runVersionCheckIfPending()
+    }, 8000)
   } catch {
     if (seq === probeSeq) {
       available.value = false
@@ -434,8 +448,17 @@ async function enableExposeAndReload() {
   }
 }
 
+/** 错峰版本检查触发点（iframe load / 8s 兜底共用）：待查标记在位才补一次，
+ *  消费即清——同一 probeAndLoad 周期不重复触发 */
+function runVersionCheckIfPending() {
+  if (!versionCheckPending) return
+  versionCheckPending = false
+  void versions.checkVersions()
+}
+
 function onIframeLoad() {
   loading.value = false
+  runVersionCheckIfPending()
 }
 
 // ============== 键盘快捷键：Ctrl/Cmd+R、F5 刷新；Esc 关闭 ==============
@@ -463,7 +486,8 @@ onMounted(() => {
   try { certHintDismissed.value = localStorage.getItem(certHintDismissKey.value) === '1' } catch { /* 隐私模式等 */ }
   void probeAndLoad()
   void loadTargets()
-  void versions.checkVersions() // 升级角标靠这条数据点亮：只在打开面板时查会先有鸡还是先有蛋
+  // 版本检查不再挂载即发（P-20261223-7 错峰）：随 probeAndLoad 置位的待查标记，
+  // 在 iframe load / 8s 兜底先到者触发——不与 dsh 启动窗口抢 npm/node 资源
   document.addEventListener('keydown', onKeydown)
   // 轻量状态轮询（30s）：驱动头部状态点 + 配置指纹变化检测（暴露开关/绑定面
   // 在设置页变更后，此处发现即自动重载嵌入，开关即时生效的闭环）

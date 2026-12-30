@@ -32,6 +32,11 @@ func inProcessDerivedSections(opts Options, red *Redactor) []derivedSection {
 			Content: renderStallsJSON(opts.Now, red),
 			Reason:  "in-process watchdog: wall vs monotonic clock deltas, 1s sampling, stalls>=2s (32 entries); goroutine profiles are separate entries",
 		},
+		{
+			Name:    "state/store-write.json",
+			Content: renderStoreWriteJSON(),
+			Reason:  "filestore atomicWrite latency per kind (writes/errors/total/max, >=100ms slow samples, audit-index build stats) — how long a single storage write takes",
+		},
 	}
 	snap := WatchdogSnapshot()
 	for i, d := range snap.Dumps {
@@ -47,12 +52,13 @@ func inProcessDerivedSections(opts Options, red *Redactor) []derivedSection {
 	return out
 }
 
-// runtimeDerivedSections 注入面派生文件（share-health / self-probe）
+// runtimeDerivedSections 注入面派生文件（share-health / self-probe / ws-attach）
 func runtimeDerivedSections(opts Options) []derivedSection {
-	var shareHealth, selfProbe any
+	var shareHealth, selfProbe, wsAttach any
 	if opts.Runtime != nil {
 		shareHealth = opts.Runtime.ShareHealth
 		selfProbe = opts.Runtime.SelfProbe
+		wsAttach = opts.Runtime.WSAttach
 	}
 	return []derivedSection{
 		{
@@ -65,7 +71,21 @@ func runtimeDerivedSections(opts Options) []derivedSection {
 			Content: renderSelfProbeJSON(selfProbe),
 			Reason:  "TCP reachability only (1s dial to addresses the instance is bound to) — does NOT validate certificates or external routing",
 		},
+		{
+			Name:    "state/ws-attach.json",
+			Content: renderWSAttachJSON(wsAttach),
+			Reason:  "terminal WS scrollback replay timings (bytes/frames/duration per attach/reconnect, single-frame and chunked paths) — how long until history is visible after reconnect",
+		},
 	}
+}
+
+// renderWSAttachJSON 终端 WS 回放计时（nil = 未装配写 skipped——CLI 形态语义，
+// 不写空对象）
+func renderWSAttachJSON(v any) string {
+	if v == nil {
+		return `{"status":"skipped","reason":"terminal WS attach stats not assembled (offline collection, or the projection was not wired in this process)"}` + "\n"
+	}
+	return marshalAnyJSON(v)
 }
 
 // renderSelfProbeJSON 自连接探测结果（nil = 未做/不可用，写 skipped）

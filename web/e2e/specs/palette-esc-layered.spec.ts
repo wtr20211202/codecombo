@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { fixedLocale, gotoAndUnlock, projectCardByName } from '../../tests/helpers'
+import { fixedLocale, gotoAndUnlock, projectCardByName, ensureFileTreeVisible } from '../../tests/helpers'
 import { API_BASE } from '../../tests/api-base'
 
 /**
@@ -22,6 +22,47 @@ async function openProjectAndPalette(page: import('@playwright/test').Page) {
   await expect(input).toBeVisible({ timeout: 5000 })
   return input
 }
+
+test('命令面板单步移动、翻页和输入法确认互不干扰', async ({ page }) => {
+  const input = await openProjectAndPalette(page)
+  await input.fill('>')
+  const items = page.locator('.palette-item')
+  const list = page.locator('.palette-list')
+  await expect(items.first()).toHaveClass(/active/)
+  await input.press('ArrowDown')
+  await expect(items.nth(1)).toHaveClass(/active/)
+  expect(await list.evaluate(el => el.scrollTop)).toBe(0)
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await expect(input).toBeVisible()
+  await input.press('PageDown')
+  await input.press('PageDown')
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  await expect(page.locator('.palette-item.active')).toBeInViewport()
+  await input.fill('>任务运行器')
+  await expect(items.first()).toHaveClass(/active/)
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(0)
+})
+
+test('文件树键盘导航保留可见行，首尾和翻页可达', async ({ page }) => {
+  const input = await openProjectAndPalette(page)
+  await input.press('Escape')
+  // 关掉面板后先归一化侧栏到「项目文件」树可见再断言：uiState 会恢复上一
+  // 用例留下的布局（如 narrow-screen 以收起抽屉收尾），首个 .tree-item 在
+  // DOM 里但不可见——共享助手见 helpers.ts（P-20261228-1 收口旧红）
+  await ensureFileTreeVisible(page)
+  const tree = page.locator('.tree-list').first()
+  const list = tree.locator('.virtual-list-container')
+  await expect(tree.locator('.tree-item').first()).toBeVisible()
+  await tree.press('Home')
+  await tree.press('ArrowDown')
+  await expect(tree.locator('.tree-item').nth(1)).toHaveClass(/focused/)
+  expect(await list.evaluate(el => el.scrollTop)).toBe(0)
+  for (const key of ['End', 'PageUp', 'PageDown', 'Home']) {
+    await tree.press(key)
+    await expect(tree.locator('.tree-item.focused')).toBeInViewport()
+  }
+  await expect(tree.locator('.tree-item').first()).toHaveClass(/focused/)
+})
 
 test('文件模式：有查询 Esc 先清空（面板仍在），再 Esc 关闭', async ({ page }) => {
   const input = await openProjectAndPalette(page)

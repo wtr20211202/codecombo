@@ -66,6 +66,10 @@ const { showRemoteConsole } = usePanelLayout()
 
 const tabs = ref<ConsoleTab[]>([])
 const groups = ref<RemoteGroup[]>([])
+// 根级主机展示序（P-20261216-1，uiState.remoteConsole.rootOrder）：进出
+// RemoteHostList 走 prop/emit（仿 groups 惯例），本视图统一落盘——子组件直写
+// uiState 会绕过 isUiSceneSwapInFlight 场景回声门禁
+const rootOrder = ref<string[]>([])
 const activeTabId = ref('')
 const booting = ref(true)
 const showSnippetPanel = ref(false)
@@ -176,11 +180,13 @@ function persistState() {
     groups.value.map(g => ({ id: g.id, name: g.name, hostIds: [...g.hostIds] })),
     showRemoteConsole.value,
     sidebarCollapsed.value,
+    [...rootOrder.value],
     scene !== 'home',
   )
 }
 watch(tabs, persistState, { deep: true })
 watch(groups, persistState, { deep: true })
+watch(rootOrder, persistState)
 watch(showRemoteConsole, persistState, { flush: 'sync' })
 watch(sidebarCollapsed, persistState)
 
@@ -270,9 +276,13 @@ async function removeHost(h: RemoteHost) {
   if (!ok) return
   try {
     await remoteHostStore.remove(h.id)
-    // 分组与打开中的 tab 同步清理：目录里不留幽灵 id，死会话不留终态 tab
+    // 分组与打开中的 tab 同步清理：目录里不留幽灵 id，死会话不留终态 tab；
+    // 根级序表同剔（P-20261216-1，读端 normalize filter 双兜底之外的写端收口）
     if (groups.value.some(g => g.hostIds.includes(h.id))) {
       groups.value = groups.value.map(g => ({ ...g, hostIds: g.hostIds.filter(id => id !== h.id) }))
+    }
+    if (rootOrder.value.includes(h.id)) {
+      rootOrder.value = rootOrder.value.filter(id => id !== h.id)
     }
     for (const tb of tabs.value.filter(tb => tb.hostId === h.id)) closeTab(tb, { skipConfirm: true })
     message.success(t('deploy.host.deleted'))
@@ -290,6 +300,7 @@ async function restoreTabs() {
     .filter(sb => hostById(sb.hostId)) // 主机已删：静默移除
     .map(sb => ({ hostId: sb.hostId, sessionId: sb.sessionId, title: sb.title, tmuxName: sb.tmuxName, state: 'open' as const }))
   groups.value = saved.groups
+  rootOrder.value = saved.rootOrder
   sidebarCollapsed.value = saved.sidebarCollapsed
   activeTabId.value = tabs.value[tabs.value.length - 1]?.sessionId || ''
   restoreDone = true
@@ -418,6 +429,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeyDown))
       <RemoteHostList
         v-show="!sidebarCollapsed"
         v-model:groups="groups"
+        v-model:root-order="rootOrder"
         :width="hostListWidth"
         :creating="creating"
         :booting="booting"

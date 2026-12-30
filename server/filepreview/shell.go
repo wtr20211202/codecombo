@@ -175,10 +175,11 @@ type embedShellData struct {
 }
 
 // EmbedShellCfg 壳页装配的端点差异面（P-20261119-4 参数化复用，评审建议2：
-// share 侧 Endpoint="/s/{token}/docx-embed"、api 侧
-// Endpoint="/api/projects/:id/file/embed"——form action 与下载/iframe URL
-// 全由本基座派生）。Path/Entry 原样进 hidden 域与 URL 查询（端点侧 Query
-// 语义无感）
+// share 侧 Endpoint="/s/{token}/docx-embed"、api 侧 Endpoint="embed"——
+// P-20261213-2 相对裸段：壳页文档恒由该端点自身提供，相对引用在
+// /api 与 /proxy/<id>/api 两形态下解析到同一端点，服务端不感知代理前缀；
+// form action 与下载/iframe URL 全由本基座派生）。Path/Entry 原样进
+// hidden 域与 URL 查询（端点侧 Query 语义无感）
 type EmbedShellCfg struct {
 	Endpoint string // 嵌入端点裸路径（不含 query）
 	Path     string // path= 参数值
@@ -205,11 +206,16 @@ func ServeEmbedShell(w http.ResponseWriter, r *http.Request, name string, size i
 	d := dictFor(lang)
 	dlURL := DocxEmbedURL(cfg.Endpoint, cfg.Path, cfg.Entry)
 	q := r.URL.Query()
-	// 全幅/退出互转 URL（评审必改2）：现请求 query 克隆后 set/del full 键、
-	// Encode 回拼 r.URL.Path——绝不手工重拼「endpoint?path&e&ui&full」：
+	// 全幅/退出互转 URL（评审必改2 + P-20261213-2 相对化）：现请求 query 克隆
+	// 后 set/del full 键、以**只带 query 的相对引用**（"?"+Encode）输出——
+	// 语义是「当前文档路径换参数」，浏览器用真实文档 URL 解析（自带代理
+	// 前缀，服务端不感知；并顺带规避服务端路径与浏览器路径的转义差异）。
+	// 克隆式保留既有理由：绝不手工重拼「endpoint?path&e&ui&full」——
 	// scripts/forms 是独立 query 键（下方独立读）且 pvParams 由 query 推导，
 	// 手工重拼会把 scripts=1/forms=1 吃掉恰好吃掉要保的状态；克隆改单键
-	// 天然覆盖 scripts=1&forms=1&full=1 组合完整性，两方向同法互为镜像
+	// 天然覆盖 scripts=1&forms=1&full=1 组合完整性，两方向同法互为镜像。
+	// 前提：壳页恒由 embed 端点自身（ui=1 分型）提供——文档路径即端点路径，
+	// 将来若壳页改由别的路径提供须同步改回绝对形态
 	fullToggleURL := func(on bool) string {
 		v := url.Values{}
 		for k, vs := range q {
@@ -220,7 +226,7 @@ func ServeEmbedShell(w http.ResponseWriter, r *http.Request, name string, size i
 		} else {
 			v.Del("full")
 		}
-		return r.URL.Path + "?" + v.Encode()
+		return "?" + v.Encode()
 	}
 	data2 := embedShellData{
 		Lang:          lang,

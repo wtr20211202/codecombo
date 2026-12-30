@@ -46,6 +46,7 @@ test-results/
 
 # 模块化/插件化改造的本地工作产物（隔离 e2e 实例数据与测试构建）
 .e2e-data/
+.e2e-data-wsl/
 sc-task-*.exe
 sc-task-*.exe~
 

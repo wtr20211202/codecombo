@@ -24,6 +24,9 @@ export function useAddProjectDialog(onAdded: () => void) {
   // 本地路径模式（browse/联想由模板内 PathInput 自包含承担）
   const newProjectName = ref('')
   const newProjectPath = ref('')
+  const addingLocal = ref(false)
+  const pathMissing = ref(false)
+  let generation = 0
   const nameManuallyEdited = ref(false)
 
   // 克隆模式
@@ -94,7 +97,7 @@ export function useAddProjectDialog(onAdded: () => void) {
   })
 
   const positiveButtonProps = computed(() => {
-    if (addMode.value === 'clone' && cloneStatus.value === 'running') {
+    if (addingLocal.value || (addMode.value === 'clone' && cloneStatus.value === 'running')) {
       return { loading: true, disabled: true }
     }
     return {}
@@ -107,6 +110,7 @@ export function useAddProjectDialog(onAdded: () => void) {
 
   // 名称推断：路径变化时按末段推断项目名（除非用户手动编辑过）
   watch(newProjectPath, val => {
+    pathMissing.value = false
     if (!nameManuallyEdited.value && val) {
       const parts = val.replace(/\\/g, '/').split('/').filter(Boolean)
       const inferred = parts[parts.length - 1]
@@ -115,23 +119,28 @@ export function useAddProjectDialog(onAdded: () => void) {
   })
 
   async function handleAddProject() {
-    if (!newProjectPath.value) {
-      message.warning(t('home.warningPath'))
+    if (addingLocal.value) return false
+    if (!newProjectPath.value.trim()) {
+      pathMissing.value = true
       return false
     }
     if (!newProjectName.value) {
       const parts = newProjectPath.value.replace(/\\/g, '/').split('/')
       newProjectName.value = parts[parts.length - 1] || 'project'
     }
+    const request = generation
+    addingLocal.value = true
     try {
       await projectStore.addProject(newProjectName.value, newProjectPath.value)
       message.success(t('home.successAdd'))
-      show.value = false
+      if (request === generation) show.value = false
       onAdded()
-      return true
+      return request === generation
     } catch {
       message.error(t('home.failAdd'))
       return false
+    } finally {
+      addingLocal.value = false
     }
   }
 
@@ -411,6 +420,8 @@ export function useAddProjectDialog(onAdded: () => void) {
   }
 
   function openAddModal() {
+    generation++
+    pathMissing.value = false
     show.value = true
     addMode.value = 'local'
     newProjectName.value = ''
@@ -477,6 +488,8 @@ export function useAddProjectDialog(onAdded: () => void) {
 
   return {
     show,
+    addingLocal,
+    pathMissing,
     addMode,
     newProjectName,
     newProjectPath,

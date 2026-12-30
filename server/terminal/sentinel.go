@@ -61,6 +61,13 @@ var OnSentinelHit func(sessionID string, hit SentinelHit)
 // 拆成廉价版本比对 + 昂贵全量读取两口：热路径逐块只做版本比对（原子读），
 // 漂移才触发 List + 重编译
 
+// sentinelSupplyMu 护两条供给注入面（sentinelVersionFn/sentinelLoadFn）的读与
+// 单测换桩写：会话 readLoop 生命周期不与测试对齐——上一测试遗留的存活会话仍会
+// 在下一测试换桩窗口并发读（-race 报告 sentinel.go currentSentinelRules vs
+// sentinel_probe_test.go 换桩写，P-20261216-2 门禁轮收口）。无争用 RWMutex 读写
+// 廉价，热路径每块一次 currentSentinelRules 本就伴随缓存锁，量级不变
+var sentinelSupplyMu sync.RWMutex
+
 var sentinelVersionFn = func() int64 {
 	if st := store.Get(); st != nil && st.Sentinel != nil {
 		return st.Sentinel.Version()
@@ -74,6 +81,17 @@ var sentinelLoadFn = func() []store.SentinelRule {
 		return rules
 	}
 	return nil
+}
+
+// swapSentinelSupply 单测换桩（并发安全）：同时换两条供给面并返回旧值（恢复时
+// 原样 swap 回即可）。换桩方随后的 resetSentinelRulesCache 与本锁无锁序关系
+// （两把锁无嵌套），缓存重置后首个读者即以新供给面重建
+func swapSentinelSupply(versionFn func() int64, loadFn func() []store.SentinelRule) (prevVersion func() int64, prevLoad func() []store.SentinelRule) {
+	sentinelSupplyMu.Lock()
+	defer sentinelSupplyMu.Unlock()
+	prevVersion, prevLoad = sentinelVersionFn, sentinelLoadFn
+	sentinelVersionFn, sentinelLoadFn = versionFn, loadFn
+	return prevVersion, prevLoad
 }
 
 // compiledSentinelRule 编译后的规则条目（缓存态；Pattern 编译失败的不入缓存）
@@ -95,15 +113,20 @@ var sentinelRulesCache struct {
 	rules   []compiledSentinelRule
 }
 
-// currentSentinelRules 当前生效规则（编译缓存命中路径零分配）
+// currentSentinelRules 当前生效规则（编译缓存命中路径零分配）。供给面经
+// sentinelSupplyMu 快照取用（P-20261216-2 门禁轮收口——存活会话 readLoop 与
+// 单测换桩并发）
 func currentSentinelRules() []compiledSentinelRule {
-	version := sentinelVersionFn()
+	sentinelSupplyMu.RLock()
+	versionFn, loadFn := sentinelVersionFn, sentinelLoadFn
+	sentinelSupplyMu.RUnlock()
+	version := versionFn()
 	sentinelRulesCache.mu.Lock()
 	defer sentinelRulesCache.mu.Unlock()
 	if sentinelRulesCache.loaded && sentinelRulesCache.version == version {
 		return sentinelRulesCache.rules
 	}
-	rules := sentinelLoadFn()
+	rules := loadFn()
 	compiled := make([]compiledSentinelRule, 0, len(rules))
 	for _, r := range rules {
 		re, err := regexp.Compile(r.Pattern)

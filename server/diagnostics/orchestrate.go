@@ -81,7 +81,7 @@ type stepEnv struct {
 
 // newStepEnv 采集环境的唯一装配点（Plan 与单探针白盒测试共用同一入口）
 func newStepEnv(ctx context.Context, opts Options, budget time.Duration) *stepEnv {
-	return &stepEnv{
+	env := &stepEnv{
 		ctx:    ctx,
 		opts:   opts,
 		red:    NewRedactor(opts.DataDir, opts.Mask),
@@ -89,6 +89,26 @@ func newStepEnv(ctx context.Context, opts Options, budget time.Duration) *stepEn
 		report: NewCollectionReport(opts.Now, budget, opts.Deep),
 		board:  &collectionBoard{},
 	}
+	// 运行态投影计时转登（P-20261223-2 S2 管道闭环）：api 层的 diagRuntimeInputs
+	// 在 Plan 之前执行、拿不到 CollectionReport，逐项耗时经 RuntimeInputs.Probes
+	// 携带，这里建表后转登为 runtime:<name> 探针行——报告的 probes 首段即
+	// 「整包预算之前运行态注入面各花了多久」，超时项（status=timeout）就是
+	// 预算被谁吃掉的直接答案。空表（CLI 形态/旧调用方）零条目零行为变化
+	if opts.Runtime != nil {
+		for _, p := range opts.Runtime.Probes {
+			row := ProbeResult{
+				ID:         "runtime:" + p.Name,
+				Kind:       "runtime",
+				Status:     p.Status,
+				DurationMS: p.DurationMS,
+			}
+			if ProbeStatus(p.Status) == ProbeTimeout {
+				row.Note = "projection timed out; skipped for this export (see state/runtime.json)"
+			}
+			env.report.Add(row)
+		}
+	}
+	return env
 }
 
 // notef 追加一条包级注记（原文即注记文本的调用方直接 append env.notes）
@@ -105,10 +125,14 @@ type collectionBoard struct {
 	// ① raw 装箱计划（first 段产出）——消费方：②日志分析（逐文件窗口读）、
 	// ④TLS 摘要（包内日志扫描）、装配段（raw 条目追加）
 	raw []rawFilePlan
-	// ② 日志分析产物——消费方：装配段（logs-summary/slow-requests/stalls/errors）
+	// ② 日志分析产物——消费方：装配段（logs-summary/slow-requests/stalls/errors/
+	// access-summary）
 	an          *analyzer
 	errorsText  string // renderErrors 收口（errors.txt）
 	summaryText string // renderLogSummary 收口（logs-summary.txt）
+	// accessSummaryJSON 访问日志自动摘要（P-20261223-8 S6）——消费方：装配段
+	// （state/access-summary.json，与 routes.json 的跨重启互补面）
+	accessSummaryJSON string
 	// ③ 平台基线——消费方：⑤存储走查（Disk 水位）、④TLS 摘要（journal 样本）、
 	// 装配段（platform.txt）
 	platform PlatformInfo
@@ -118,6 +142,8 @@ type collectionBoard struct {
 	netInfo    NetInfo
 	tlsDoc     TLSDoc
 	tlsSummary string
+	// ④a 进程归因（P-20261223-8 S3，deep 档）——消费方：装配段（state/process-top.json）
+	processTopJSON string
 	// ⑤ 存储走查——消费方：装配段（state/storage.json / state/large-files.json）
 	storage        StorageStats
 	largeFilesJSON string
@@ -153,6 +179,7 @@ var collectionSteps = []collectionStep{
 	logAnalysisStep{},      // main：② 逐文件单遍日志分析（消费 ①raw）
 	platformStep{},         // main：③ 平台基线+深度采样（⑤消费 Disk、④c 消费 journal 样本）
 	hostinfoStep{},         // main：④a 宿主+进程自观测（共用 host.json process 段）
+	processTopStep{},       // main：④a2 进程归因 Top 榜（P-20261223-8 S3，deep 档专属）
 	netinfoStep{},          // main：④b 网络面
 	tlsinfoStep{},          // main：④c TLS 证书元数据+包内日志摘要（消费 ①raw+③journal 样本）
 	storageStep{},          // main：⑤ 存储/大文件同一次 WalkDir（消费 ③Disk）

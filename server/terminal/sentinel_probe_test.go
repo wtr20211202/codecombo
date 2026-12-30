@@ -143,13 +143,16 @@ func TestSentinelProbe_ClampLinesAndBytes(t *testing.T) {
 func TestSentinelProbe_NoSideEffects(t *testing.T) {
 	hits := collectSentinelHits(t)
 	// 生产规则供给面装探针：试跑全链路不得触碰（内联规则与存储编译缓存两世界）。
-	// 探针只罩试跑段——末尾的生产 feed 复检前先换回正常桩（feed 本就会读供给）
-	prevVersion, prevLoad := sentinelVersionFn, sentinelLoadFn
-	sentinelVersionFn = func() int64 { return 1 }
-	sentinelLoadFn = func() []store.SentinelRule {
-		t.Error("试跑不应读取生产规则供给")
-		return nil
-	}
+	// 探针只罩试跑段——末尾的生产 feed 复检前先换回正常桩（feed 本就会读供给）。
+	// 换桩经 swapSentinelSupply（并发安全）：上一测试遗留的存活会话 readLoop
+	// 仍会在本测试执行期读供给面（-race 报告 P-20261216-2 门禁轮收口）
+	prevVersion, prevLoad := swapSentinelSupply(
+		func() int64 { return 1 },
+		func() []store.SentinelRule {
+			t.Error("试跑不应读取生产规则供给")
+			return nil
+		},
+	)
 	resetSentinelRulesCache()
 
 	results, _ := TestSentinelSample(
@@ -165,14 +168,17 @@ func TestSentinelProbe_NoSideEffects(t *testing.T) {
 
 	// 试跑后生产路径不受污染：stub 规则集（不匹配 plain output）对生产 feed
 	// 照常生效，且无残留命中/通知
-	sentinelLoadFn = func() []store.SentinelRule {
-		return []store.SentinelRule{
-			sentinelRule("sn-1", "n", `HIT-ME`, store.SentinelScopeGlobal, store.SentinelLevelWarn),
-		}
-	}
+	_, _ = swapSentinelSupply(
+		func() int64 { return 1 },
+		func() []store.SentinelRule {
+			return []store.SentinelRule{
+				sentinelRule("sn-1", "n", `HIT-ME`, store.SentinelScopeGlobal, store.SentinelLevelWarn),
+			}
+		},
+	)
 	resetSentinelRulesCache()
 	t.Cleanup(func() {
-		sentinelVersionFn, sentinelLoadFn = prevVersion, prevLoad
+		swapSentinelSupply(prevVersion, prevLoad)
 		resetSentinelRulesCache()
 	})
 	d := newSentinelDetector("term-1", "proj-1")

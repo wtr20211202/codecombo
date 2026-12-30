@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,16 +119,38 @@ func getStreamIdleTimeout() time.Duration {
 
 // ---------- HTTP 代理核心 ----------
 
+// escapedProxyRemainder 提取 /proxy/<instanceId> 之后的请求路径，保持转义态
+// （P-20261218-2）：gin 的 c.Param 已解码，# ? % 等保留字符在解码态拼进目标
+// URL 会被 http.NewRequest 当 fragment / query 起点处理（路径截断致远端
+// 404）或按非法转义直接报错（本端 502），形如 %20 的字面量还会被错误二次
+// 解码成别的路径。EscapedPath() 在 RawPath 合法时原样返回、否则按 Path
+// 重新转义，两路都保证 #→%23、?→%3F、%→%25、空格→%20、CJK 百分号编码逐字
+// 保真；无保留字符时与已解码参数逐字相同，存量调用零感知。instanceId 为
+// uuid（纯 ASCII），转义前后一致，前缀剥离安全。前缀不匹配（理论不可达——
+// 路由本身即 /proxy/:instanceId/*path）时兜底：对已解码通配参数按段
+// url.PathEscape（按段转义保留路径结构，整段转义会把段间 / 也变 %2F）
+func escapedProxyRemainder(c *gin.Context, instanceId string) string {
+	prefix := "/proxy/" + instanceId + "/"
+	if escaped := c.Request.URL.EscapedPath(); strings.HasPrefix(escaped, prefix) {
+		return escaped[len(prefix):]
+	}
+	segs := strings.Split(strings.TrimPrefix(c.Param("path"), "/"), "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segs, "/")
+}
+
 // ProxyHandler HTTP 代理转发核心 Handler
 // 路由格式：/proxy/:instanceId/*path
 func ProxyHandler(c *gin.Context) {
 	instanceId := c.Param("instanceId")
-	remainingPath := c.Param("path")
+	remainingPath := escapedProxyRemainder(c, instanceId)
 
-	remainingPath = strings.TrimPrefix(remainingPath, "/")
 	// 归一化前缀：前端拦截器改写后的路径形如 /proxy/<id>/api/xxx（保留了 /api 前缀），
 	// 而调用方也可能直接传 /proxy/<id>/xxx（API 相对路径）。统一剥离开头的 api/ 再补 /api/，
-	// 两种形式等价，避免拼出 /api/api/ 双前缀导致远程 404
+	// 两种形式等价，避免拼出 /api/api/ 双前缀导致远程 404。
+	// TrimPrefix 在转义态上同样成立："api/" 纯 ASCII 无保留字符，转义不改字面
 	remainingPath = strings.TrimPrefix(remainingPath, "api/")
 
 	// 从 config 包读取实例配置
@@ -151,7 +174,9 @@ func ProxyHandler(c *gin.Context) {
 		return
 	}
 
-	// 构建目标 URL：<targetURL>/api/<path>
+	// 构建目标 URL：<targetURL>/api/<path>。remainingPath 为转义态，拼入后
+	// http.NewRequest 经 url.Parse 原样保留 %XX 转义（RawPath 合法即原样回写
+	// 请求行），# ? % 不再被误拆为 fragment/query 或拒为非法转义
 	targetURL := strings.TrimRight(inst.URL, "/")
 	targetPath := "/api/" + remainingPath
 	targetFullURL := targetURL + targetPath
@@ -202,7 +227,8 @@ func ProxyHandler(c *gin.Context) {
 	}
 	defer func() { <-semCh }()
 
-	// 取消传播 + 差异化超时
+	// 取消传播 + 差异化超时（remainingPath 现为转义态：模式表全为 ASCII 无
+	// 保留字符，无保留字符路径的转义态与解码态逐字相同，长短档分类不变）
 	timeout := getTimeout(remainingPath)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()

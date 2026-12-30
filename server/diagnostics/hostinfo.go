@@ -58,13 +58,17 @@ type PressureSample struct {
 	Note       string  `json:"note,omitempty"`
 }
 
-// DiskStatSample /proc/diskstats 单设备（字段口径见 kernel doc）
+// DiskStatSample /proc/diskstats 单设备（字段口径见内核文档
+// admin-guide/iostats.rst 的 14 列语义；ReadMs/WriteMs 为 P-20261223-6 S1 补齐
+// ——此前列映射漏掉两个「合并」列，第一列之后全部左移错位）
 type DiskStatSample struct {
 	Device       string `json:"device"`
 	Reads        int64  `json:"reads"`
 	ReadSectors  int64  `json:"readSectors"`
+	ReadMs       int64  `json:"readMs"`
 	Writes       int64  `json:"writes"`
 	WriteSectors int64  `json:"writeSectors"`
+	WriteMs      int64  `json:"writeMs"`
 	IOTicksMS    int64  `json:"ioTicksMs"`
 	IOTimeMS     int64  `json:"ioTimeMs"`
 	InFlight     int64  `json:"inFlight"`

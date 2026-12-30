@@ -104,6 +104,19 @@ async function openProjectAndOverflowTabs(page: import('@playwright/test').Page)
   await expect(page.locator('.editor-tab')).toHaveCount(FILES.length)
   // 应用自身的溢出判定（checkTabOverflow > 4px）渲染溢出按钮——以此为准
   await expect(page.locator('.tabs-overflow-btn')).toBeVisible({ timeout: 5000 })
+  // 新开的末签应自动露出。先验证焦点导航和显式激活，再从左端测正向滚动。
+  const tabs = page.locator('.editor-tab')
+  await expect(tabs.last()).toHaveClass(/active/)
+  await expect(tabs.last()).toBeInViewport()
+  await tabs.last().press('Home')
+  await expect(tabs.first()).toBeFocused()
+  await expect(tabs.last()).toHaveClass(/active/)
+  await page.keyboard.press('ArrowRight')
+  await expect(tabs.nth(1)).toBeFocused()
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Space')
+  await expect(tabs.first()).toHaveClass(/active/)
+  await expect.poll(() => page.locator('.editor-tabs').evaluate(el => el.scrollLeft)).toBe(0)
 }
 
 test('纵向滚轮悬停标签栏：deltaY 转 scrollLeft 横向步进（自然方向）', async ({ page }) => {

@@ -84,6 +84,16 @@ type StallRecord struct {
 	InflightAtEnd   int `json:"inflightAtEnd"`
 	// Suspect suspend（墙钟远大于单调钟）| stall（两侧同步延迟）
 	Suspect string `json:"suspect"`
+	// Host 检测到停顿后的第一时刻宿主现场（P-20261223-8 S2）：进程冻结期间
+	// 无代码可执行，「停顿那一刻」物理上采不到——本段是恢复 tick 的事后现场
+	// （loadavg/PSI/内存/上下文切换与 cgroup 节流/磁盘增量），非 Linux 平台带
+	// captureFailed 注记（absent 即证据，不静默缺席）
+	Host *StallHostSnapshot `json:"host,omitempty"`
+	// Overlap 与停顿窗口重叠的请求面摘要（P-20261223-8 S2）：请求环只留
+	// ≥1s/5xx/panic——停顿里卡住的请求几乎必然 ≥1s，天然在可视面内；扫描在
+	// 检测 tick 后延 settle 窗执行（给被冻结的在途请求留完成记账时间），更晚
+	// 完成的不在内（SampledAt 注明扫描时刻）
+	Overlap *StallOverlapSummary `json:"overlap,omitempty"`
 }
 
 // GoroutineDump 一份 goroutine 聚合栈（导出为 state/goroutine-stalls-*.txt）
@@ -219,6 +229,10 @@ func (w *watchdog) run() {
 					Suspect:         suspect,
 				}
 				w.pushStallLocked(rec)
+				// 停顿后宿主现场补采（P-20261223-8 S2）：在 tick goroutine 之外
+				// 立即启动——tick 触发延迟本身是被测对象，补采（500ms 上限 +
+				// settle 窗）不得挤占它；回填由 goroutine 按 StartedAt 复核落环
+				go w.captureStallContext(rec, lastWall, nowWall)
 				// 恢复补采信号（P-20261127-6 S3）：本 tick 即「stall 结束后的下一个
 				// tick」——快照器收到信号做恢复补采（限流/新鲜度/去重在其侧收口）
 				notifyStallResume()
@@ -345,18 +359,20 @@ func WatchdogSnapshot() WatchdogState {
 
 // stallsDoc state/stalls.json 顶层结构
 type stallsDoc struct {
-	GeneratedAt    string        `json:"generatedAt"`
-	Status         string        `json:"status"` // ok | skipped
-	Reason         string        `json:"reason,omitempty"`
-	StartedAt      string        `json:"startedAt,omitempty"`
-	IntervalMS     int64         `json:"intervalMs,omitempty"`
-	Ticks          int64         `json:"ticks,omitempty"`
-	MaxWallDeltaMS int64         `json:"maxWallDeltaMs,omitempty"`
-	MaxMonoDeltaMS int64         `json:"maxMonoDeltaMs,omitempty"`
-	StallCount     int           `json:"stallCount"`
-	GoroutineDumps int           `json:"goroutineDumps"`
-	Stalls         []StallRecord `json:"stalls"`
-	Note           string        `json:"note"`
+	GeneratedAt    string `json:"generatedAt"`
+	Status         string `json:"status"` // ok | skipped
+	Reason         string `json:"reason,omitempty"`
+	StartedAt      string `json:"startedAt,omitempty"`
+	IntervalMS     int64  `json:"intervalMs,omitempty"`
+	Ticks          int64  `json:"ticks,omitempty"`
+	MaxWallDeltaMS int64  `json:"maxWallDeltaMs,omitempty"`
+	MaxMonoDeltaMS int64  `json:"maxMonoDeltaMs,omitempty"`
+	StallCount     int    `json:"stallCount"`
+	GoroutineDumps int    `json:"goroutineDumps"`
+	// StallOverlaps 带请求面重叠摘要（overlap 段）的停顿条数（P-20261223-8 S2）
+	StallOverlaps int           `json:"stallOverlaps,omitempty"`
+	Stalls        []StallRecord `json:"stalls"`
+	Note          string        `json:"note"`
 }
 
 // stallsDocOf 文档构造（P-20261127-6 抽取自 renderStallsJSON：自动快照与整包
@@ -367,7 +383,9 @@ func stallsDocOf(now time.Time) stallsDoc {
 		GeneratedAt: now.Format(time.RFC3339),
 		Stalls:      []StallRecord{},
 		Note: "watchdog samples wall and monotonic clocks every 1s; suspend=wall clock advanced far more than the monotonic clock (VM/host pause), " +
-			"stall=both advanced together (in-process blocking). Goroutine profiles (>=10s stalls) are packed as state/goroutine-stalls-*.txt",
+			"stall=both advanced together (in-process blocking). Goroutine profiles (>=10s stalls) are packed as state/goroutine-stalls-*.txt. " +
+			"host=first-moment-after-stall host snapshot (captured OUTSIDE the watchdog tick, 500ms budget); " +
+			"overlap=requests from the slow-request ring whose [start,end] window intersects the stall (scanned after a settle delay — later completions are not included)",
 	}
 	if !snap.Running {
 		doc.Status = "skipped"
@@ -383,6 +401,11 @@ func stallsDocOf(now time.Time) stallsDoc {
 	doc.StallCount = len(snap.Stalls)
 	doc.GoroutineDumps = len(snap.Dumps)
 	doc.Stalls = append(doc.Stalls, snap.Stalls...)
+	for _, s := range snap.Stalls {
+		if s.Overlap != nil {
+			doc.StallOverlaps++
+		}
+	}
 	return doc
 }
 

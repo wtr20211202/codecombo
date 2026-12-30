@@ -13,13 +13,19 @@ import (
 // fakeSession 可编程桩会话：手工派发输出/注销，回看返回录制的历史。
 // AttachReplay 默认 native 形态（不支持合成）——存量用例的播种路径维持
 // CaptureScrollback 回落，回归锚不变（P-20261207-1）；tmux 形态见
-// seed_test.go 的 persistentSession
+// seed_test.go 的 persistentSession。echoToScrollback（P-20261216-2 S5①同步）
+// 开启时 emit 把输出回写进 scrollback（默认关，存量回归锚不动）——模拟真实
+// native 会话「环随 PTY 输出累积」，订阅重播种才能从回看取到已派发内容；
+// captureLines/captureMax 记录取数实参（订阅播种传 0 整段、wire 播种传 2000
+// 的断言面）
 type fakeSession struct {
 	mu         sync.Mutex
 	handlers   map[int]func([]byte)
 	nextID     int
 	scrollback []byte
+	echo       bool
 	cols, rows uint16
+	captureMax []int
 }
 
 func newFakeSession(scrollback []byte) *fakeSession {
@@ -39,14 +45,22 @@ func (f *fakeSession) OnOutput(h func([]byte)) (unregister func()) {
 	}
 }
 
-func (f *fakeSession) CaptureScrollback(int) ([]byte, error) {
+func (f *fakeSession) CaptureScrollback(maxLines int) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.captureMax = append(f.captureMax, maxLines)
 	return f.scrollback, nil
 }
 
+// captureArgs 取已记录的取数实参（测试断言用）
+func (f *fakeSession) captureArgs() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int(nil), f.captureMax...)
+}
+
 // AttachReplay 桩默认不支持（native 形态）：播种回落 CaptureScrollback
-func (f *fakeSession) AttachReplay(int) ([]byte, error) {
+func (f *fakeSession) AttachReplay(int, int) ([]byte, error) {
 	return nil, terminal.ErrAttachReplayUnsupported
 }
 
@@ -54,11 +68,21 @@ func (f *fakeSession) Size() (uint16, uint16) { return f.cols, f.rows }
 
 func (f *fakeSession) DisplayName() string { return "e2e-src" }
 
+// setEcho 开启「emit 回写 scrollback」（P-20261216-2 S5①同步开关，默认关）
+func (f *fakeSession) setEcho() {
+	f.mu.Lock()
+	f.echo = true
+	f.mu.Unlock()
+}
+
 func (f *fakeSession) emit(data []byte) {
 	f.mu.Lock()
 	hs := make([]func([]byte), 0, len(f.handlers))
 	for _, h := range f.handlers {
 		hs = append(hs, h)
+	}
+	if f.echo {
+		f.scrollback = append(f.scrollback, data...)
 	}
 	f.mu.Unlock()
 	for _, h := range hs {
@@ -395,8 +419,11 @@ func TestTailBounded(t *testing.T) {
 
 // 未过滤馈线：播种与实时字节原样转发（敏感值不遮蔽），且实时帧是独立拷贝——
 // tap 回调的 data 归 readLoop 复用缓冲所有，馈线持有后上游改写不得污染尾流/扇出
+// （P-20261216-2 S5①同步：开启 emit 回写 scrollback——新语义下第二路订阅的
+// Tail 来自订阅时重播种（回看整段含已派发实时内容），回写开关让该断言成立）
 func TestUnfilteredFeedPassthrough(t *testing.T) {
 	sess := newFakeSession([]byte("seed password=Seed123\r\n"))
+	sess.setEcho()
 	SetSessionLookup(func(string) LiveSession { return sess })
 	t.Cleanup(func() { SetSessionLookup(nil) })
 	h := NewHub()
@@ -423,8 +450,8 @@ func TestUnfilteredFeedPassthrough(t *testing.T) {
 	if !bytes.Contains(frame, []byte("sca_Ab12Cd34Ef56Gh78")) {
 		t.Fatalf("unfiltered live output should be verbatim: %q", frame)
 	}
-	// 上游复用缓冲改写：已投递帧与尾流不受影响（拷贝语义；Tail 是订阅时刻
-	// 快照，尾流断言走第二路订阅取当前尾流）
+	// 上游复用缓冲改写：已投递帧与回看缓冲不受影响（拷贝语义；Tail 是订阅
+	// 时刻重播种快照，回看断言走第二路订阅取当前整段种子）
 	for i := range buf {
 		buf[i] = 'X'
 	}

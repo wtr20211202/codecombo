@@ -1,6 +1,8 @@
 #!/bin/bash
 # 全量 e2e 门禁：域分片并行（P-20261002-66）。
 # 起 4 个独立实例（各数据面，域内串行——playwright workers=1；域间并行）。
+# 分片 spec 清单经 node 直调 CLI 传入（Windows 下 npx 经 cmd 层有 8191 字符上限，
+# 2026-12 实案分片 2 越线起进程即败，P-20261227-1）。
 # 当前全量约 2000 用例，4 片实测 ~70-80 分钟（2026-10-21 按域时长重排后目标 ~70m；
 # 旧注释「483 用例约 25 分钟」是 2026-10 初规模，早已失真）。
 # 汇总各分片退出码与失败清单，任一分片非零则整体非零。
@@ -50,6 +52,14 @@ DRY_RUN=0
 # 实例端口：默认 10971 起 +4 间隔——2026-10-06 从「9999 起」改掉：9999 是主实例专用端口，
 # 分片占用会杀主实例、EXIT trap 再停分片、且污染 inst-9999-built-head 保鲜标记（P-66 自测端口即此组，默认值遗留未改）
 PORTS="${E2E_FULL_PORTS:-10971 10975 10979 10983}"
+
+# Playwright 调用统一走 node 直调 CLI（调用点 cwd 均为 web/，相对路径起效）：
+# Windows 下 npx 经 cmd.exe 起进程，命令行上限 8191 字符——分片把 spec 清单逐个
+# 作参数传入，2026-12-27 实测分片 2 达 8725 字符越线，起进程即败「命令行太长」
+# 且旧预演静默吞掉（P-20261227-1）。直调把上限升为进程级 32767；
+# web/node_modules/.bin/playwright 本就指向 @playwright/test/cli.js，同一 CLI，
+# 仅绕开 cmd 层。三平台写法相同。
+PW=(node node_modules/@playwright/test/cli.js test)
 
 # 域 → spec 清单：相对 web/ 的路径，支持 glob，e2e/specs/ 与 tests/ 都要归域。
 # 新增 spec 必须归入某域——下方覆盖检查会把未归域/失效条目/重复归属全部拦截
@@ -259,9 +269,28 @@ plan_shards() {
   for port in $PORTS; do
     mapfile -t files < <(shard_files "$i")
     if [ ${#files[@]} -eq 0 ]; then exit 1; fi   # shard_files 已在 stderr 报错
-    local count
-    count=$(cd web && npx playwright test --list "${files[@]}" 2>/dev/null | tail -1)
-    echo "shard[$i] :$port  ${count:-${#files[@]} 文件}"
+    local count rc=0 errf f
+    local args_chars=0
+    for f in "${files[@]}"; do args_chars=$((args_chars + ${#f} + 1)); done
+    # --list 失败不再静默：旧写法 2>/dev/null + 经管道无 pipefail（退出码恒 0），
+    # 分片起不来也照常出计划（P-20261227-1：分片 2 命令行超长只打印「240 文件」），
+    # 会把一轮必败的全量送进裁决链。stderr 落临时文件，失败时附尾部帮定位成因
+    errf=$(mktemp)
+    count=$(cd web && "${PW[@]}" --list "${files[@]}" 2>"$errf") || rc=$?
+    count=$(printf '%s' "$count" | tail -1)
+    if [ "$rc" -ne 0 ] || [ -z "$count" ]; then
+      echo "E2E_FULL_PLAN_ERROR: shard[$i] Playwright 列出失败（spec 加载错误、命令行超长或 web/node_modules 缺失？）rc=$rc，stderr 尾部：" >&2
+      tail -5 "$errf" >&2
+      rm -f "$errf"
+      exit 1
+    fi
+    rm -f "$errf"
+    # args_chars 只计 spec 文件参数——真实命令行还含 node 路径与 reporter/output
+    # 等参数（约数百字符）；进程级上限 32767，24000 为留余量预警口径（非精确上限）
+    echo "shard[$i] :$port  args_chars=$args_chars  $count"
+    if [ "$args_chars" -gt 24000 ]; then
+      echo "E2E_FULL_PLAN_WARN: shard[$i] spec 参数 $args_chars 字符，接近进程级命令行上限——考虑归域/分片再平衡" >&2
+    fi
     total_files=$((total_files + ${#files[@]}))
     i=$((i + 1))
   done
@@ -277,6 +306,11 @@ fi
 
 if [ ! -d web/node_modules ]; then
   echo "web/node_modules 缺失：先 (cd web && npm ci) 再跑全量" >&2
+  exit 1
+fi
+# PW 直调的 CLI 文件——与 npx playwright 解析到的是同一个文件，缺失即装联不全
+if [ ! -f web/node_modules/@playwright/test/cli.js ]; then
+  echo "web/node_modules/@playwright/test/cli.js 缺失：@playwright/test 未装或安装不全——先 (cd web && npm ci) 再跑全量" >&2
   exit 1
 fi
 # 依赖漂移时在此串行装联一次——否则 4 个并行 e2e-restart 会竞态重装
@@ -354,7 +388,7 @@ for port in $PORTS; do
     # 通过（flaky）用例。只加旁路产物，不改 line 输出与门禁退出码语义
     SC_E2E_DATA_DIR=".e2e-data/full-$port" PLAYWRIGHT_BASE_URL="http://127.0.0.1:$port" \
       PLAYWRIGHT_JSON_OUTPUT_FILE="../$LOGDIR/results-$port/report.json" \
-      npx playwright test --reporter=line,json --output="../$LOGDIR/results-$port" "${files[@]}"
+      "${PW[@]}" --reporter=line,json --output="../$LOGDIR/results-$port" "${files[@]}"
   ) > "$LOGDIR/shard-$port.log" 2>&1 &
   SHARD_PID[$port]=$!
   i=$((i + 1))
@@ -433,7 +467,7 @@ if [ "$OVERALL" -ne 0 ]; then
           set +e
           ( cd web && SC_E2E_DATA_DIR=".e2e-data" PLAYWRIGHT_BASE_URL="http://127.0.0.1:9999" \
               PLAYWRIGHT_JSON_OUTPUT_FILE="../$LOGDIR/results-serial/report.json" \
-              npx playwright test --reporter=line,json --output="../$LOGDIR/serial-output" $OUTSIDE_SPECS ) \
+              "${PW[@]}" --reporter=line,json --output="../$LOGDIR/serial-output" $OUTSIDE_SPECS ) \
             > "$LOGDIR/serial-rerun.log" 2>&1
           SERIAL_RC=$?
           set -e

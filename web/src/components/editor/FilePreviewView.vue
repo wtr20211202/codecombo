@@ -22,6 +22,9 @@ import { confirmDialog } from '@/composables/useDialog'
 import { renderMdPreviewHtml } from '@/utils/mdRender'
 import { closeMdLightbox, openMdLightbox } from '@/utils/mdLightbox'
 import { fileDownloadURL, fileHtmlViewURL, fileRawURL, filePreviewURL } from '@/utils/filePreviewURL'
+import { resolveFilePreviewBase } from '@/utils/filePreviewBase'
+import { instanceApiBase } from '@/utils/directDownload'
+import { useInstanceStore } from '@/stores/instance'
 import type { OpenFile } from '@/composables/useOpenFiles'
 
 const props = defineProps<{
@@ -51,8 +54,13 @@ function handleMdContentClick(e: MouseEvent) {
   }
 }
 
-// 灯箱挂 body 不随本组件 v-if 摘除，预览关闭/切文件时主动收口
-onBeforeUnmount(closeMdLightbox)
+// 灯箱挂 body 不随本组件 v-if 摘除，预览关闭/切文件时主动收口；
+// 在途载荷随卸载一并 abort（残留响应无人消费，不必留连接到整树 remount）
+onBeforeUnmount(() => {
+  closeMdLightbox()
+  payloadAbort?.abort()
+  payloadAbort = null
+})
 
 // ── 服务端 payload（csv/sheet/docx）：懒加载——组件挂载即拉一次（本组件
 // 只在预览态渲染，切到预览才付首屏成本）；同一文件只拉一次，切走再切回
@@ -60,20 +68,34 @@ onBeforeUnmount(closeMdLightbox)
 const payloadHtml = ref('')
 const payloadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 let loadedFor = ''
+// 载荷在途控制器：实例切换/卸载时 abort（裸 fetch 不经 axios 的 cancelAllRequests）
+let payloadAbort: AbortController | null = null
 
 async function loadPayload() {
   if (!props.projectId || payloadState.value === 'loading') return
   if (loadedFor === props.file.path && payloadState.value === 'ready') return
   payloadState.value = 'loading'
+  payloadAbort = new AbortController()
+  // 基座在请求前取一次（P-20261213-2）：请求 URL 构造与 token 替换相邻发生
+  // ——切实例瞬间不会出现「载荷请求与替换取到两个实例」的错配
+  const apiBase = instanceApiBase()
   try {
-    const res = await fetch(filePreviewURL(props.projectId, props.file.path) + `&lang=${props.lang || 'zh'}`)
+    const res = await fetch(
+      filePreviewURL(props.projectId, props.file.path) + `&lang=${props.lang || 'zh'}`,
+      { signal: payloadAbort.signal },
+    )
     if (!res.ok) throw new Error(String(res.status))
     const body = await res.json() as { data?: { html?: string; previewError?: string } }
-    payloadHtml.value = body.data?.html || ''
+    const raw = body.data?.html || ''
+    // docx 载荷的媒体/嵌入链接以 MediaBaseToken 占位（服务端不感知代理前
+    // 缀，见 utils/filePreviewBase）——v-html 渲染前按实例基座代入；csv/
+    // sheet 载荷不含 token，原样赋值
+    payloadHtml.value = kind.value === 'docx' ? resolveFilePreviewBase(raw, apiBase) : raw
     payloadState.value = body.data?.previewError || !payloadHtml.value ? 'error' : 'ready'
     loadedFor = props.file.path
   } catch {
-    payloadState.value = 'error'
+    // 切换重置的 abort 落 idle（非真失败，等重挂/重进按需重取）；网络失败落 error
+    payloadState.value = payloadAbort === null ? 'idle' : 'error'
   }
 }
 
@@ -89,6 +111,24 @@ watch(
 // 文件被改写（保存/外部变更重载）后 payload 过期：content 变更时失效缓存
 watch(() => props.file.content, () => {
   if (payloadState.value === 'ready') { payloadState.value = 'idle'; loadedFor = '' }
+})
+
+// ── 实例切换重置（P-20261213-1）：payload 载荷 = 在途 raw fetch + 已渲染画面，
+// 属「内存实时态」——与 WS/axios 的切换处置同款在切换瞬间重置（先例
+// App.vue:273 updateProgressStore.resetForInstance 的组件级对位）：在途请求
+// abort（本组件的裸 fetch 不经 axios 拦截器的 cancelAllRequests），缓存与加载
+// 态清零——切换窗口（setInstanceContext → 整树 remount）内迟到的载荷取数不再
+// 以旧项目 id 落网。只重置内存实时态：持久化布局（uiState editor.openFiles）
+// 不经本组件不受影响，切回重进项目时标签页/预览态照常由布局恢复重建；
+// 本组件的文件面 URL（html/pdf/媒体 src）是随渲染求值的 computed，切换窗口内
+// 无响应式触发不重绑（重挂载即新 URL），无需在此处理
+const instanceStore = useInstanceStore()
+watch(() => instanceStore.currentInstanceId, () => {
+  payloadAbort?.abort()
+  payloadAbort = null
+  payloadState.value = 'idle'
+  payloadHtml.value = ''
+  loadedFor = ''
 })
 
 // ── html 沙箱：默认零脚本；opt-in 两段确认（风险文案如实说明仍可发网络

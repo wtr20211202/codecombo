@@ -31,8 +31,20 @@ type RequestRecord struct {
 	StartedAt string `json:"startedAt"`
 	// CompletedAt 请求完成（gin.Logger 写日志之后——见 middleware.RequestTimeline）
 	CompletedAt string `json:"completedAt"`
-	// DurationMS 端到端耗时（含访问日志写盘；日志写耗时见 collection-report.logWrite）
+	// DurationMS 端到端耗时。访问日志行经有界队列异步写（P-20261223-3），
+	// 不在请求路径上——本耗时不含日志写；日志积压与队满丢弃看
+	// collection-report.logWrite
 	DurationMS int64 `json:"durationMs"`
+	// FirstByteMS 请求开始到首次写出（响应头/首字节）的耗时（P-20261223-8 S4：
+	// 包装 c.Writer 记首次写出时刻）。与 DurationMS 对读定位「慢在哪一段」：
+	// FirstByte 缺席 + Duration 巨大 = handler 一个字节都没出（停顿的典型形态）；
+	// FirstByte 小 + Duration 巨大 = 响应已开始但迟迟未结束（流式/写阻塞）。
+	// 从未写出（纯状态码短路前异常等）缺席
+	FirstByteMS int64 `json:"firstByteMs,omitempty"`
+	// HandlerMS 处理链完成时刻−开始（c.Next 返回，Logger 之后的中间件位置——
+	// 含访问日志**入队**，P-20261223-3 异步化后与 Duration 常态等差微秒级；
+	// 价值在 panic 路径：HandlerMS 缺席=处理链没走完）
+	HandlerMS int64 `json:"handlerMs,omitempty"`
 	// Method HTTP 方法
 	Method string `json:"method"`
 	// Route 路由模板（c.FullPath；未匹配="unmatched"，绝不含实参）
@@ -97,6 +109,29 @@ func RequestsSnapshot() []RequestRecord {
 	return out
 }
 
+// requestTimeLayout RequestRecord 时间字段的格式（middleware.RequestTimeline 写入侧同款）
+const requestTimeLayout = "2006-01-02T15:04:05.000Z07:00"
+
+// requestsOverlapping 请求环内与 [winStart, winEnd] 时间窗重叠的条目（旧→新）。
+// P-20261223-8 S2 停顿归因用：[startedAt, completedAt] 与窗口相交即计入。
+// 解析失败的条目跳过（不猜）。
+func requestsOverlapping(winStart, winEnd time.Time) []RequestRecord {
+	recs := RequestsSnapshot()
+	var out []RequestRecord
+	for _, r := range recs {
+		st, err1 := time.ParseInLocation(requestTimeLayout, r.StartedAt, time.Local)
+		en, err2 := time.ParseInLocation(requestTimeLayout, r.CompletedAt, time.Local)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		// 相交判定：started ≤ winEnd 且 completed ≥ winStart
+		if !st.After(winEnd) && !en.Before(winStart) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // requestsDoc state/requests.json 顶层结构
 type requestsDoc struct {
 	GeneratedAt string          `json:"generatedAt"`
@@ -129,7 +164,8 @@ func requestsDocOf(now time.Time, red *Redactor) requestsDoc {
 		ThresholdMS: slowRequestThreshold.Milliseconds(),
 		Requests:    recs,
 		Note: "only duration>=1s, status>=500 or panic are kept; no query/body/header is ever recorded. " +
-			"duration includes the access-log write (cross-check collection-report.logWrite to separate log IO from handler time)",
+			"duration does not include log writes — access-log lines go through a bounded queue written by a background goroutine " +
+			"(queue backlog and dropped counts: collection-report.logWrite)",
 	}
 }
 

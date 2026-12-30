@@ -42,7 +42,7 @@ export const MIN_GUARDS = {
   registryRows: 65, // 登记行数（当前 71）
   legacyKeys: 42, // 存量豁免条目数（当前 47）
   uniqueLiterals: 40, // 生产面 sc.* 唯一字面量数（当前 52：exact 键 + 模板/拼接前缀形态）
-  writerNamespaces: 19, // patchNamespaces 命名空间键面（当前 19）
+  writerNamespaces: 20, // patchNamespaces 命名空间键面（当前 20；P-20261213-1 editor 增专用写端 saveEditorPrunedLayout）
   collectNamespaces: 3, // collect 面命名空间键面（当前 3）
 }
 

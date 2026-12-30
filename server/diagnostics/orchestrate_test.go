@@ -55,8 +55,9 @@ func TestSnapshotProbeAndManifestOrder(t *testing.T) {
 		t.Skipf("no pinned command table for GOOS %q", runtimeGOOS())
 	}
 	wantProbes = append(wantProbes,
-		// ④ 宿主/进程/网络/TLS（含包内日志的 TLS 摘要）
-		"proc:host", "proc:process", "proc:net", "tls:cert", "analysis:tls-summary",
+		// ④ 宿主/进程/网络/TLS（含包内日志的 TLS 摘要；process-top 是
+		// P-20261223-8 S3 的 deep 档进程归因，shallow 也登记 skipped 账目）
+		"proc:host", "proc:process", "proc:process-top", "proc:net", "tls:cert", "analysis:tls-summary",
 		// ⑤⑥⑦ 走查面（large-files 仅在 storage walk 未超时才登记）
 		"walk:storage", "walk:large-files", "walk:inventory", "analysis:dsh-web.log",
 	)
@@ -66,10 +67,11 @@ func TestSnapshotProbeAndManifestOrder(t *testing.T) {
 		"README.txt", "manifest.json",
 		"logs-summary.txt", "slow-requests.txt", "stalls.txt", "errors.txt",
 		"dsh-summary.txt", "platform.txt", "tls-summary.txt",
-		"state/host.json", "state/host-history.json", "state/goruntime.json",
-		"state/routes.json", "state/net.json", "state/tls.json",
-		"state/requests.json", "state/stalls.json", "state/share-health.json",
-		"state/self-probe.json", "state/runtime.json", "state/selfcheck.json",
+		"state/host.json", "state/process-top.json", "state/host-history.json", "state/goruntime.json",
+		"state/routes.json", "state/access-summary.json", "state/net.json", "state/tls.json",
+		"state/requests.json", "state/stalls.json", "state/store-write.json",
+		"state/share-health.json", "state/self-probe.json", "state/ws-attach.json",
+		"state/runtime.json", "state/selfcheck.json",
 		"state/update-status.json", "state/data-dir-inventory.txt",
 		"state/storage.json", "state/large-files.json", "state/collection-report.json",
 		// raw 追加段（raw 计划序：按日新→旧 → 更新链 → 根期望 → 轮转历史 →
@@ -126,7 +128,7 @@ func TestSnapshotDeepProbeOrder(t *testing.T) {
 		t.Skipf("no pinned command table for GOOS %q", runtimeGOOS())
 	}
 	wantProbes = append(wantProbes,
-		"proc:host", "proc:process", "proc:net", "tls:cert", "analysis:tls-summary",
+		"proc:host", "proc:process", "proc:process-top", "proc:net", "tls:cert", "analysis:tls-summary",
 		"walk:storage", "walk:large-files", "walk:inventory", "analysis:dsh-web.log",
 		"profile:*", // deep+CLI 形态：档案不装机的声明条目（账本尾部）
 	)
@@ -135,10 +137,11 @@ func TestSnapshotDeepProbeOrder(t *testing.T) {
 		"README.txt", "manifest.json",
 		"logs-summary.txt", "slow-requests.txt", "stalls.txt", "errors.txt",
 		"dsh-summary.txt", "platform.txt", "tls-summary.txt",
-		"state/host.json", "state/host-history.json", "state/goruntime.json",
-		"state/routes.json", "state/net.json", "state/tls.json",
-		"state/requests.json", "state/stalls.json", "state/share-health.json",
-		"state/self-probe.json", "state/runtime.json", "state/selfcheck.json",
+		"state/host.json", "state/process-top.json", "state/host-history.json", "state/goruntime.json",
+		"state/routes.json", "state/access-summary.json", "state/net.json", "state/tls.json",
+		"state/requests.json", "state/stalls.json", "state/store-write.json",
+		"state/share-health.json", "state/self-probe.json", "state/ws-attach.json",
+		"state/runtime.json", "state/selfcheck.json",
 		"state/update-status.json", "state/data-dir-inventory.txt",
 		"state/storage.json", "state/large-files.json", "state/collection-report.json",
 		"logs/codecombo-" + today + ".log",
@@ -272,7 +275,7 @@ func probeIDs(r *CollectionReport) []string {
 func TestStepRegistryContract(t *testing.T) {
 	wantIDs := []string{
 		"cpu-start", "raw-plan",
-		"log-analysis", "platform", "hostinfo", "netinfo", "tlsinfo",
+		"log-analysis", "platform", "hostinfo", "process-top", "netinfo", "tlsinfo",
 		"storage", "inventory", "dsh-summary",
 		"profiles", "derived-in-process", "derived-runtime", "derived-client-report",
 	}

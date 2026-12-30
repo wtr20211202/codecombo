@@ -108,6 +108,13 @@ type MultiNote struct {
 	// 丢弃不报错，便签语义坏数据不阻断）；旧数据零迁移（encoding/json 未知
 	// 字段忽略，无 tags 字段的旧记录解码后 Tags=nil）
 	Tags []string `json:"tags,omitempty"`
+	// UntitledSeq 空标题篇序号（P-20261210-1）：展示区分符「无标题笔记 N」——
+	// 多篇全空标题 tab/侧栏无法辨认。0=未分配（含存量旧数据与已命名的篇——
+	// 命名即释放，健康生命周期：序号不随命名篇膨胀）。服务端持久（非前端按
+	// 清单序动态推导：清单按 updatedAt 降序重排，动态序号随打字 visibly 跳变、
+	// 多端各自推导还不一致），分配语义见 allocateUntitledSeqLocked；作用域内
+	// 唯一性由分配扫描含回收站软删篇 + 仓储锁串行保证
+	UntitledSeq int `json:"untitledSeq,omitempty"`
 }
 
 // UnmarshalJSON 解码容错：tags 经 normalizeNoteTags 归一（超限/重复/空白项
@@ -191,11 +198,13 @@ func (n MultiNote) Size() int { return len(n.Content) }
 // 哨兵 GlobalNotesScope；项目 id 作用域只剩单库化迁移读侧与测试面使用）
 type MultiNotesStore interface {
 	// Create 新建一篇（服务端生成 id；作用域篇数达上限返回 ErrNotesGlobalLimitReached；
-	// tags 经 normalizeNoteTags 归一落盘）
+	// tags 经 normalizeNoteTags 归一落盘；空标题篇分配 UntitledSeq 区分序号——
+	// allocateUntitledSeqLocked 语义）
 	Create(projectID, title, content string, tags []string) (MultiNote, error)
 	// Update 全量覆盖写入。baseUpdatedAt 非零时与当前 UpdatedAt 比对，不符返回
 	// ErrNotesConflict 携当前文档（调用方按 409 呈现 currentContent）；为零值
-	// 保持 last-writer-wins。title nil = 不改标题（重命名折叠进 PUT 的可选字段）；
+	// 保持 last-writer-wins。title nil = 不改标题（重命名折叠进 PUT 的可选字段，
+	// 命名/清空的序号释放与重分配见 UntitledSeq 字段注记）；
 	// tags nil = 不改标签（旧前端/纯改名 PUT 不清空他窗标签——携带即整体替换，
 	// 显式 [] 才清空；标签行是全量编辑面）
 	Update(projectID, noteID string, title *string, content string, baseUpdatedAt time.Time, tags *[]string) (MultiNote, error)
@@ -296,6 +305,15 @@ func (r *multiNotesRepo) Create(projectID, title, content string, tags []string)
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
+	if title == "" {
+		// 空标题建篇即分配区分序号（含存量回填，同一临界区原子完成）——唯一性
+		// 由 r.mu 串行保证；命名标题篇恒 0（见 UntitledSeq 字段注记）
+		seq, aerr := r.allocateUntitledSeqLocked(projectID)
+		if aerr != nil {
+			return MultiNote{}, aerr
+		}
+		n.UntitledSeq = seq
+	}
 	data, err := json.Marshal(n)
 	if err != nil {
 		return MultiNote{}, err
@@ -327,7 +345,24 @@ func (r *multiNotesRepo) Update(projectID, noteID string, title *string, content
 		if err := validateNoteTitle(*title); err != nil {
 			return MultiNote{}, err
 		}
+		wasTitled := cur.Title != ""
 		cur.Title = *title
+		switch {
+		case *title != "":
+			// 空→非空（命名）与非空→非空（改名）：序号即释放归零（健康生命
+			// 周期——序号只服务空标题区分，命名篇不占号；不变式「有标题⇒seq=0」
+			// 由此与 Create/UpsertDefault 共同维持）
+			cur.UntitledSeq = 0
+		case wasTitled:
+			// 非空→空（用户清空标题）：重新分配新号——旧号已随命名释放（不变式
+			// 下恒 0），语义对称；空→空保存（title 显式携空串且本就无标题）不动
+			// 号——打字/清正文保存序号稳定不跳变（持久 seq 的动机所在）
+			seq, aerr := r.allocateUntitledSeqLocked(projectID)
+			if aerr != nil {
+				return MultiNote{}, aerr
+			}
+			cur.UntitledSeq = seq
+		}
 	}
 	if tags != nil {
 		// 携带即整体替换（标签行是全量编辑面）；nil=不改动——PUT 语义与
@@ -502,6 +537,9 @@ func (r *multiNotesRepo) UpsertDefault(projectID, content string, title *string,
 		if tags != nil {
 			n.Tags = normalizeNoteTags(*tags)
 		}
+		// 空标题落真身（title nil/空串）不在此分配序号（P-20261210-1 评审建议④
+		// 注记：UpsertDefault 非分配触发点）——占位篇出身的那篇 seq 留 0，靠下次
+		// 分配事件（他篇建/清空标题）的存量回填惰性补号
 		data, err := json.Marshal(n)
 		if err != nil {
 			return MultiNote{}, err
@@ -514,6 +552,11 @@ func (r *multiNotesRepo) UpsertDefault(projectID, content string, title *string,
 	cur.Content = content
 	if title != nil {
 		cur.Title = *title
+		if *title != "" {
+			// 併发窗口落已有篇的改名同样释放序号（不变式「有标题⇒seq=0」守面；
+			// 只释放不分配——UpsertDefault 非分配触发点，见上）
+			cur.UntitledSeq = 0
+		}
 	}
 	if tags != nil {
 		cur.Tags = normalizeNoteTags(*tags)
@@ -780,6 +823,75 @@ func (r *multiNotesRepo) PendingProjectNotes() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// ── 空标题篇序号分配（P-20261210-1）──
+
+// allocateUntitledSeqLocked 空标题篇区分序号分配 + 存量回填（调用方持 r.mu，
+// 唯一性由锁串行天然保证）。返回值 = 触发篇应取的当前空闲最低正整数。
+//
+// 口径三要件：
+//   - 扫描该作用域全部篇【含回收站软删篇】——软删保留序号（恢复零扰动）：若
+//     只扫在册篇，A(号3)软删→建 B 复用 3→恢复 A 即两篇同号；软删篇占号在
+//     NotesMaxGlobal 硬上界内有界，硬清（Purge/PurgeDeletedBefore）自然释放
+//   - 「复用」来源=命名释放（空→非空置 0）+ 回收站硬清空释放；分配触发点仅
+//     Create 空标题与 Update 非空→空转换（持久 seq，非热路径：打字保存不动号）
+//   - 存量回填：本作用域「空标题且 seq=0」的存量篇（旧数据/迁移混合态——
+//     MigrateProjectNotesToGlobal 产出空标题篇与已分配 seq 并存）按 createdAt
+//     升序依次取「当前空闲最低号」——非天真 1,2,3 递增（天真序号撞已占号），
+//     同一临界区原子完成
+//
+// 写盘副作用面：回填写仅发生在分配触发点（Create/Update 写路径）内，List/Get
+// 读路径零副作用红线不受扰。
+func (r *multiNotesRepo) allocateUntitledSeqLocked(projectID string) (int, error) {
+	notes, err := r.List(projectID)
+	if err != nil {
+		return 0, err
+	}
+	occupied := make(map[int]struct{}, len(notes))
+	var legacy []MultiNote // 空标题且 seq=0 的存量篇（回填候选；有标题篇 seq 恒 0 不入列）
+	for _, n := range notes {
+		if n.UntitledSeq > 0 {
+			occupied[n.UntitledSeq] = struct{}{}
+		} else if n.Title == "" {
+			legacy = append(legacy, n)
+		}
+	}
+	// 回填排序确定性：createdAt 升序，同刻并列依次按 updatedAt、id 决胜负——
+	// 两个分配事件先后到达也收敛同一结果（服务端持久序号的跨端一致性依据）
+	sort.Slice(legacy, func(i, j int) bool {
+		if !legacy[i].CreatedAt.Equal(legacy[j].CreatedAt) {
+			return legacy[i].CreatedAt.Before(legacy[j].CreatedAt)
+		}
+		if !legacy[i].UpdatedAt.Equal(legacy[j].UpdatedAt) {
+			return legacy[i].UpdatedAt.Before(legacy[j].UpdatedAt)
+		}
+		return legacy[i].ID < legacy[j].ID
+	})
+	for _, n := range legacy {
+		seq := lowestFreeSeq(occupied)
+		occupied[seq] = struct{}{} // 先记账再写盘：写盘失败也不复用该号（宁空号不重号——唯一性优先于紧凑性）
+		n.UntitledSeq = seq
+		if err := r.put(projectID, n); err != nil {
+			// 回填写失败不阻断分配主目标：该篇 seq 留 0 下次分配事件重试，号已
+			// 记账不复发；put 不动 UpdatedAt（回填零扰动清单排序）。持久化写
+			// 失败必须留日志纪律
+			slog.Warn("notes untitled seq backfill write failed, retries on next allocation",
+				"scope", projectID, "noteId", n.ID, "seq", seq, "err", err)
+		}
+	}
+	return lowestFreeSeq(occupied), nil
+}
+
+// lowestFreeSeq 正整数域最低空闲号（occupied=已占号集）。篇数 ≤NotesMaxGlobal
+// 有界，最坏 O(n) 线性探测可忽略——分配仅在创建/清空标题/回收站硬清后的新建
+// 等低频事件发生，非热路径
+func lowestFreeSeq(occupied map[int]struct{}) int {
+	for i := 1; ; i++ {
+		if _, taken := occupied[i]; !taken {
+			return i
+		}
+	}
 }
 
 // validateNoteTitle 标题长度校验（UTF-8 字节；允许空白/重复——显示层自由）

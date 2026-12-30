@@ -1,6 +1,6 @@
 // 远程部署域 API：部署配置 + 部署任务 + Deployer 元信息
 import type { AxiosRequestConfig } from 'axios'
-import api from '../http'
+import api, { getCurrentInstanceContext } from '../http'
 
 // 部署配置（脱敏返回，token 字段为 ****xxxx 形式）
 export interface DeployConfig {
@@ -107,4 +107,18 @@ export const deployApi = {
   // 下载名客户端合成（导出族同约定，axios 不透 Content-Disposition）
   downloadLog: (taskId: string) =>
     api.get<Blob>(`/deploy/${taskId}/log`, { responseType: 'blob', timeout: 0, silent: true }),
+}
+
+// 部署进度 WS URL（P-20261213-1）：随当前实例——部署 REST 经 axios 改写跟随
+// 实例，WS 裸写 /ws/deploy 会让远程上下文发起的部署进度永久失联（盲跑换包）。
+// 远程走 /ws/proxy/<id> 通用转发（与终端/通知 WS 同链路，代理回选子协议 +
+// 转发锁令牌，server/proxy/ws.go）；子协议携带 unlock token 的写法由调用方
+// 不变。先例：getTerminalWsUrl（terminal.ts）/ getNotificationWsUrl（system.ts）
+export function getDeployWSUrl(taskId: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const { instanceId, isRemote } = getCurrentInstanceContext()
+  if (isRemote && instanceId) {
+    return `${proto}//${location.host}/ws/proxy/${instanceId}/deploy/${taskId}`
+  }
+  return `${proto}//${location.host}/ws/deploy/${taskId}`
 }

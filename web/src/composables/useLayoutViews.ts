@@ -265,14 +265,13 @@ export function useLayoutViews(options: {
   async function openDeepLinkedFile(p: FileDeepLinkTarget) {
     // 深链意图是「看文件/diff」：远程控制台等视图激活时文件会开进不可见编辑器，先切回主区
     showEditorMain()
-    // 先行切项目（跨设备链接完整语义）；目标项目已不在列表（被移除/异实例）则整条
-    // 放弃——路径相对项目根，落错项目会静默打开同名异实文件（同 handleTerminalOpenFile 口径）
-    if (p.project && p.project !== options.currentProjectId() && options.hasProject(p.project)) {
-      // 切换守卫取消（未保存草稿确认选「取消」）→ 整条放弃：路径相对项目根，
-      // 留在原项目打开会命中同名异实文件（同 handleTerminalOpenFile 口径）
+    // 目标项目不在当前实例列表（被移除/异实例）→ 整条放弃（handleTerminalOpenFile 同款口径）：实例切换 remount
+    // 会重捕获 URL 残留深链，缺此守卫时文件开进错配项目、以不属于自己的项目 id 发起重取（404×4 实证缺陷）；
+    // 异实例不做自动切换（超出深链职责），query 已随消费清除
+    if (p.project && !options.hasProject(p.project)) return
+    // 先行切项目（跨设备链接完整语义）；未保存草稿「取消」=放弃；等「清空打开文件」watcher 先落防新开标签被清——均 handleTerminalOpenFile 同款
+    if (p.project && p.project !== options.currentProjectId()) {
       if ((await options.selectProject(p.project)) === false) return
-      // 等项目切换的「清空打开文件」watcher 先落：否则紧随其后打开的标签
-      // 会被该 watcher 一起清掉（handleTerminalOpenFile 同款时序）
       await nextTick()
     }
     // diff 直达（P-20261005-223 navigate {view:'diff'} / ?diff=1）：与审批卡 target

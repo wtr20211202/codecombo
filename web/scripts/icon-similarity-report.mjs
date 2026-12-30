@@ -33,7 +33,7 @@ const REPO_ROOT = path.resolve(WEB_ROOT, '..')
 const SRC = path.join(WEB_ROOT, 'src')
 const REGISTRY_FILE = path.join(SRC, 'utils', 'actionIcons.ts')
 const PANELS_FILE = path.join(SRC, 'panels', 'registry.ts')
-const HOME_VIEW_FILE = path.join(SRC, 'views', 'home', 'HomeView.vue')
+const HOME_HEADER_FILE = path.join(SRC, 'components', 'home', 'HomeHeader.vue')
 const TOPBAR_FILE = path.join(SRC, 'components', 'layout', 'TopBar.vue')
 
 const args = process.argv.slice(2)
@@ -211,7 +211,7 @@ async function main() {
 
   const reg = parseRegistryFile(fs.readFileSync(REGISTRY_FILE, 'utf-8'))
   const panels = parsePanels(fs.readFileSync(PANELS_FILE, 'utf-8'))
-  const homeToolbar = collectIconImports(fs.readFileSync(HOME_VIEW_FILE, 'utf-8'))
+  const homeToolbar = collectIconImports(fs.readFileSync(HOME_HEADER_FILE, 'utf-8'))
   const topbar = collectIconImports(fs.readFileSync(TOPBAR_FILE, 'utf-8'))
 
   // 每文件导入面（同文件共现判定）

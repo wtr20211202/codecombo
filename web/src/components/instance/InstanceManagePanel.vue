@@ -10,7 +10,7 @@ import { useI18n } from '../../composables/useI18n'
 import { confirmDialog } from '../../composables/useDialog'
 import { updateApi } from '../../api/client'
 import { copyText } from '../../utils/clipboard'
-import { getInstanceDotColor, getInstanceHost, getInstanceDisplayName } from './instanceStatus'
+import { getInstanceDotColor, getInstanceHost, getInstanceDisplayName } from '../../utils/instanceStatus'
 
 const emit = defineEmits<{
   (e: 'close'): void

@@ -60,8 +60,11 @@ func (f *fakeWritableSink) gateLog() []bool {
 }
 
 // writableTestEnv 起一个开了可写位的终端直播访客子服务（httptest；直测
-// hub 级语义，事件回调就地捕获）
-func writableTestEnv(t *testing.T, token string, writable bool, sink *fakeWritableSink) (*httptest.Server, *Service, *[]any) {
+// hub 级语义，事件回调就地捕获）。第三返回值是事件快照访问器：typing 事件由
+// WS 服务 goroutine 经回调并发 append（append 侧 evMu），测试读侧原先裸读
+// *events 与之互竞（-race 报告 writable_test.go:75 vs :267/:276，P-20261216-2
+// 门禁轮收口）——读一律经此加锁拷贝
+func writableTestEnv(t *testing.T, token string, writable bool, sink *fakeWritableSink) (*httptest.Server, *Service, func() []any) {
 	t.Helper()
 	shares := fakeShares{token: {
 		Token: token, Kind: store.ShareKindTerminal, TerminalID: "sess-1",
@@ -84,7 +87,11 @@ func writableTestEnv(t *testing.T, token string, writable bool, sink *fakeWritab
 	})
 	srv := httptest.NewServer(svc.Handler())
 	t.Cleanup(srv.Close)
-	return srv, svc, &events
+	return srv, svc, func() []any {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return append([]any(nil), events...)
+	}
 }
 
 // wsDial 助手：升级 + 交付读通道
@@ -264,12 +271,12 @@ func TestWritableWSFlow(t *testing.T) {
 	}
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(*events) >= 2 {
+		if len(events()) >= 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	evs := *events
+	evs := events()
 	if len(evs) < 2 {
 		t.Fatalf("typing events = %d, want >=2", len(evs))
 	}
@@ -675,8 +682,11 @@ func (f *fakeWritableResizer) got() []string {
 }
 
 // writableResizeEnv 起一个带 resizer/事件捕获的可写子服务（writableTestEnv
-// 同构，补 P-20261120-8 两面装配）
-func writableResizeEnv(t *testing.T, token string, resizer *fakeWritableResizer) (*httptest.Server, *Service, *fakeWritableSink, *[]WritableResizeEvent) {
+// 同构，补 P-20261120-8 两面装配）。第四返回值是事件快照访问器：resize 回调由
+// 合并窗定时器 goroutine 并发触发（race 报告 writable_test.go 原闭包双定时器
+// append 互竞 + 与测试读侧互竞，P-20261216-2 门禁轮收口）——append 与读一律
+// 经 evMu
+func writableResizeEnv(t *testing.T, token string, resizer *fakeWritableResizer) (*httptest.Server, *Service, *fakeWritableSink, func() []WritableResizeEvent) {
 	t.Helper()
 	sink := &fakeWritableSink{}
 	shares := fakeShares{token: {
@@ -686,10 +696,19 @@ func writableResizeEnv(t *testing.T, token string, resizer *fakeWritableResizer)
 	svc := NewService(shares, fakeRoots{byID: map[string]string{}}, nil).
 		WithWritableSink(sink).WithWritableResizer(resizer)
 	var events []WritableResizeEvent
-	svc = svc.WithWritableResizeEvents(func(ev WritableResizeEvent) { events = append(events, ev) })
+	var evMu sync.Mutex
+	svc = svc.WithWritableResizeEvents(func(ev WritableResizeEvent) {
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+	})
 	srv := httptest.NewServer(svc.Handler())
 	t.Cleanup(srv.Close)
-	return srv, svc, sink, &events
+	return srv, svc, sink, func() []WritableResizeEvent {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return append([]WritableResizeEvent(nil), events...)
+	}
 }
 
 // waitApplied 轮询 resizer 应用记录直至出现期望值（合并窗 500ms + 回执异步）
@@ -773,10 +792,11 @@ func TestWritableResizeApplyClampThrottleAudit(t *testing.T) {
 		t.Fatalf("resize audit missing among %+v", audits)
 	}
 	// ops 事件（owner 侧最小可见性）
-	if len(*events) == 0 {
+	evs := events()
+	if len(evs) == 0 {
 		t.Fatal("writable resize events must fire on apply")
 	}
-	ev := (*events)[0]
+	ev := evs[0]
 	if ev.Cols != 120 || ev.Rows != 40 || ev.TerminalID != "sess-1" || ev.VisitorTail == "" {
 		t.Fatalf("resize event = %+v", ev)
 	}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { focusSiblingTab, onTabsWheel } from '@/utils/workspaceScroll'
 import { NButton, NDropdown, NIcon } from 'naive-ui'
 import { AddOutline, ChevronDownOutline, GridOutline, TimeOutline, BookmarkOutline, LocateOutline, ListOutline, RadioOutline, PinOutline, LockClosedOutline } from '@vicons/ionicons5'
 import { useI18n } from '../../composables/useI18n'
@@ -251,15 +252,14 @@ const tabOverflowOptions = computed(() =>
   })),
 )
 
+function revealActiveTab() {
+  tablistRef.value?.querySelector('.term-tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+watch([tablistRef, () => props.activeTabId], revealActiveTab, { flush: 'post' })
+
 function onTabOverflowSelect(id: string) {
   emit('selectTab', id)
-  nextTick(() => {
-    const el = tablistRef.value
-    if (!el) return
-    const idx = props.tabs.findIndex(tb => tb.id === id)
-    const target = (idx >= 0 ? el.children[idx] : undefined) as HTMLElement | undefined
-    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  })
+  if (id === props.activeTabId) nextTick(revealActiveTab)
 }
 
 let tabOverflowObserver: ResizeObserver | null = null
@@ -287,6 +287,8 @@ watch(() => props.tabs.map(tb => `${tb.id}:${tb.name}|`).join(''), () => {
     <div
       ref="tablistRef"
       class="term-tablist"
+      role="tablist"
+      @wheel="onTabsWheel"
       @dblclick="onTablistDblclick"
     >
       <div
@@ -310,7 +312,9 @@ watch(() => props.tabs.map(tb => `${tb.id}:${tb.name}|`).join(''), () => {
         :title="tabTitle(tab)"
         @click="emit('selectTab', tab.id)"
         @auxclick="onTabAux($event, tab.id)"
-        @keydown.enter="emit('selectTab', tab.id)"
+        @keydown.self="focusSiblingTab"
+        @keydown.enter.self="emit('selectTab', tab.id)"
+        @keydown.space.self.prevent="emit('selectTab', tab.id)"
         @contextmenu="emit('tabContext', $event, tab)"
         @dragstart="onTabDragStart(tab, $event)"
         @dragover.prevent="onTabDragOver(tab, $event)"

@@ -89,6 +89,17 @@ func RunAuditRetentionPass(now time.Time, clientIP, rid string) AuditRetentionRe
 	auditArchiveMu.Lock()
 	defer auditArchiveMu.Unlock()
 
+	// 盘面 parity 校对（P-20261223-1）：索引只信本进程 Append（auditlog kind
+	// 全仓唯一生产写路径），盘面绕过 Append 出现的文档（数据面备份回灌/手工
+	// 拷入/e2e 过期注入）索引不感知。巡更是每日一次的保留正确性点位，在此花
+	// 一次 doc.Count（只读目录项）校对，盘面多出未知文件即单飞重建收编——
+	// 「归档一切过期事件」的巡更契约回到盘面级。稳态成本 = 一次目录列举/天；
+	// 校对失败只 Warn 不阻断（照旧按当前索引巡更，下轮重试），分页循环本体
+	// 代码不动
+	if err := store.Get().Audit.ReconcileIndex(); err != nil {
+		slog.Warn("audit index reconcile failed, pass proceeds with current index", "err", err)
+	}
+
 	days := store.Get().Settings.Get().Server.AuditRetentionDaysOrDefault()
 	cutoff := now.AddDate(0, 0, -days)
 

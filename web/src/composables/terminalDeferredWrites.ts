@@ -29,36 +29,36 @@ export interface DeferredWriteQueue {
 }
 
 export function createDeferredWriteQueue(): DeferredWriteQueue {
-  let segs: OscWriteSegment[] = []
+  // 环形存放，满载时只替换队首槽位，避免每条小帧都搬移整列引用。
+  const slots: (OscWriteSegment | undefined)[] = []
+  let head = 0
+  let size = 0
   let totalBytes = 0
-  function trimOverflow(): void {
-    // 至少保留刚入队的最新一帧（单帧超限时宁超边界也不丢当前屏）
-    while (
-      segs.length > 1 &&
-      (totalBytes > MAX_DEFERRED_WRITE_BYTES || segs.length > MAX_DEFERRED_WRITE_SEGS)
-    ) {
-      const dropped = segs.shift()
-      totalBytes -= dropped?.write.length ?? 0
-    }
+  function clear() {
+    slots.length = 0
+    size = head = totalBytes = 0
   }
   return {
     enqueue(seg: OscWriteSegment): void {
-      segs.push(seg)
+      while (size && (size === MAX_DEFERRED_WRITE_SEGS || totalBytes + seg.write.length > MAX_DEFERRED_WRITE_BYTES)) {
+        totalBytes -= slots[head]!.write.length
+        slots[head] = undefined
+        head = (head + 1) % MAX_DEFERRED_WRITE_SEGS
+        size--
+      }
+      slots[(head + size) % MAX_DEFERRED_WRITE_SEGS] = seg
+      size++
       totalBytes += seg.write.length
-      trimOverflow()
     },
     drain(): OscWriteSegment[] {
-      const out = segs
-      segs = []
-      totalBytes = 0
+      const out: OscWriteSegment[] = []
+      for (let i = 0; i < size; i++) out.push(slots[(head + i) % MAX_DEFERRED_WRITE_SEGS]!)
+      clear()
       return out
     },
-    clear(): void {
-      segs = []
-      totalBytes = 0
-    },
+    clear,
     get length(): number {
-      return segs.length
+      return size
     },
     get bytes(): number {
       return totalBytes

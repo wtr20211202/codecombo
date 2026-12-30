@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -247,6 +248,27 @@ type AuditLogStore interface {
 	// 累计条数 + 最近一次失败时间（零值 = 从未失败）。内存态，重启清零；
 	// 消费方是健康摘要与审计面板的「审计写失败 N 条」警示
 	WriteFailures() (count int64, last time.Time)
+	// Count 全量条数（P-20261223-1）：索引就绪返回 len(idx)（O(1) 内存读），
+	// 未就绪回落 doc.Count（只读目录项、不读文件内容）——出站概览/诊断导出
+	// 等「只为取总数」的消费方不再为此付一次全仓读盘。不触发索引构建
+	Count() (int, error)
+	// WarmIndex 索引预热（P-20261223-1）：同步触发一次索引构建（组合根启动期
+	// 在 goroutine 里异步调；索引已就绪时零成本返回）。失败返回错误且不缓存
+	// 失败——组合根据此 Warn + 延迟重试，后续首用读经 ensureIndex 自动同步
+	// 重建，无第三条路径
+	WarmIndex() error
+	// ReconcileIndex 索引与盘面 parity 校对（P-20261223-1，每日保留巡更入口用）：
+	// 索引只信本进程 Append（auditlog kind 全仓唯一生产写路径），盘面上绕过
+	// Append 出现的文档（数据面备份回灌、手工拷入、e2e 过期注入）索引不感知。
+	// 校对 = 一次 doc.Count（只读目录项、零内容读）：盘面 .json 文档数 > 索引
+	// 条数 = 有索引不知道的文件 → 单飞重建收编（巡更「归档一切过期事件」的
+	// 契约回到盘面级）；盘面 ≤ 索引视为一致（删除方向由翻页回读自愈剔除兜底，
+	// 坏条目本就不进索引）。稳态成本 = 一次目录列举，绝不在普通 List 读路径
+	// 调用（翻页循环里 total 漂移会破坏 offset 算术）。注：盘面上留有非法 JSON
+	// 文档时该文档恒被索引排除、parity 恒差 1 → 每轮巡得多付一次重建（一次
+	// 全量读/天，≪ 被替换的全仓连扫；隔离改名由 filestore 扫描面负责，本层
+	// 不越权）
+	ReconcileIndex() error
 }
 
 // auditLogKind 文档存储 kind 名
@@ -315,6 +337,34 @@ type auditLogRepo struct {
 	// lastFailUnix 最近一次失败时刻（UnixNano，0 = 从未失败）。time.Time 不
 	// 保证原子可读写，捎带存整数、转换收在 WriteFailures/recordWriteFail 两口
 	lastFailUnix atomic.Int64
+
+	// ── 内存索引（P-20261223-1）──
+	// 审计读面（List/ListCursor/Count/CleanupBefore/EnforceMaxEntries）此前
+	// 每次调用都全目录读盘（列举+逐文件解码+排序），500 条一页的分页循环把
+	// 每日巡检变成全仓连扫 N²/500 遍——磁盘忙时把诊断导出/出站概览拖死
+	// （真实案例：3.2 万条实例巡检约 48 分钟、期间导出挂 35 分钟）。索引是
+	// 可重建的派生态：启动期异步预热一遍全读，此后读路径只碰本页的键；
+	// 「所见即所写」由 Append 落盘成功后的 indexInsert 维护（无 TTL 无失效
+	// 窗口）。索引只信本进程写入——auditlog kind 全仓唯一写路径即本文件
+	// Append；外部删除/损坏隔离的文件在翻页回读失败时自愈剔除。内存量级：
+	// 每条 ~80B，MaxAuditEntries（10 万）封顶 ~8MB。读路径零写盘副作用，
+	// 合三车道纪律（车道 1 读禁令）
+	mu sync.Mutex
+	// idx 按复合序（Time 倒序、同刻 ID 降序，idxNewerThan）恒排好的条目键。
+	// ready=true 后由 Append/CleanupBefore/EnforceMaxEntries 三口同步维护
+	idx []auditIndexEntry
+	// ready idx 是否可用（构建成功后恒 true；进程生命周期内不失效不重建，
+	// 增量维护保证与盘面一致）
+	ready bool
+	// building 单飞构建进行中（ensureIndex 首个到达者置位）
+	building bool
+	// buildDone 当前构建的完成信号：等待者在锁外 <-buildDone 等同一结果
+	//（单飞），构建者完成/失败时 close
+	buildDone chan struct{}
+	// staging 构建窗口内 Append 的新事件暂存（文件已落盘、可能不在构建者的
+	// 键快照里），构建完成后锁内按 ID 去重合并——Append 绝不等待构建（尽力
+	// 而为红线：审计入账不阻塞业务路径，预热撞上盘忙窗口可长达分钟级）
+	staging map[string]auditIndexEntry
 }
 
 // NewAuditLogRepo 构造审计仓储（导出供 store_test 注入独立 DocumentStore，
@@ -343,7 +393,12 @@ func (r *auditLogRepo) Append(e AuditEvent) {
 	if err := r.doc.Create(auditLogKind, e.ID, data); err != nil {
 		r.recordWriteFail()
 		slog.Warn("audit event persist failed", "action", e.Action, "err", err)
+		return
 	}
+	// 落盘成功即并入内存索引（P-20261223-1）：「所见即所写」的维护点——读面
+	// 无缓存时代的语义由这条增量维护线接续（写入后立即可查），索引里绝无
+	// 未落盘的事件
+	r.indexInsert(e)
 }
 
 // recordWriteFail 记一次写失败（累计 +1、刷新最近失败时刻）
@@ -361,45 +416,298 @@ func (r *auditLogRepo) WriteFailures() (int64, time.Time) {
 	return r.failCount.Load(), last
 }
 
-// newerThan 复合序比较：a 是否排在 b 之前（更新一侧）。Time 为主键（新在前），
-// 同刻以 ID 降序破平——比较器因此是全序：sort.Slice 对同刻事件不再给出随调用
-// 漂移的相对次序（offset 分页两次查询间同刻条目换位的隐患随之消除），且键集
-// 谓词（ListCursor）与排序共用这一定义，游标语义才能成立
-func newerThan(a, b AuditEvent) bool {
+// auditIndexEntry 索引条目：只承载分页定位所需的复合键，其余字段留给翻页时
+// 按键单条回读（页成本 = 页大小次 Get，不再全仓重读）
+type auditIndexEntry struct {
+	ID   string
+	Time time.Time
+}
+
+// idxNewerThan 复合序比较：a 是否排在 b 之前（更新一侧）。Time 为主键（新在前），
+// 同刻以 ID 降序破平——比较器因此是全序：索引恒持此序（二分定位/游标谓词/
+// 清理尾段三处共用同一定义，「最旧」全仓只有一个定义，游标语义才能成立），
+// 对同刻事件不再给出随调用漂移的相对次序（offset 分页两次查询间同刻条目换位
+// 的隐患随之消除）
+func idxNewerThan(a, b auditIndexEntry) bool {
 	if !a.Time.Equal(b.Time) {
 		return a.Time.After(b.Time)
 	}
 	return a.ID > b.ID
 }
 
-// loadSorted 全目录读取 + 复合序倒排。审计写入低频（人操作级）+ 保留窗口封顶
-// 数据量（默认 30 天，可配），全读成本可忽略；无缓存——审计要求所见即所写
-// （写入后立即可查）。List 与 ListCursor 共用此读面
-func (r *auditLogRepo) loadSorted() ([]AuditEvent, error) {
+// ── 索引构建计量（P-20261223-8 S5）：诊断包 store-write.json 的 auditIndex 段
+// 数据源。「审计列表为什么慢」直接看索引刚不刚重建过。包级单份（服务进程一个
+// 审计仓库实例；测试构造多实例时共用一份，口径为累计计数）——诊断面经组合根
+// 注入读取（store 不 import diagnostics）
+
+// AuditIndexStats 索引构建计量快照（JSON 形态直出诊断包）
+type AuditIndexStats struct {
+	// Builds 成功构建次数（预热 + 首用重建 + 巡更 parity 重建全走 buildIndex 单口）
+	Builds int64 `json:"builds"`
+	// BuildFailures 构建失败次数（失败不缓存，等待者接棒重试——失败计入）
+	BuildFailures int64 `json:"buildFailures,omitempty"`
+	// LastBuildMS 最近一次构建耗时
+	LastBuildMS int64 `json:"lastBuildMs,omitempty"`
+	// LastEntries 最近一次构建入账的条目数（盘面规模）
+	LastEntries int `json:"lastEntries,omitempty"`
+	// LastBuildAt 最近一次构建完成时刻
+	LastBuildAt string `json:"lastBuildAt,omitempty"`
+}
+
+var auditIndexMetrics struct {
+	mu          sync.Mutex
+	builds      int64
+	fails       int64
+	lastBuildMS int64
+	lastEntries int
+	lastAt      time.Time
+}
+
+// recordAuditIndexBuild buildIndex 的计量收口（构建全程磁盘 IO 不持 repo.mu，
+// 本计量只碰自己的锁）
+func recordAuditIndexBuild(entries int, d time.Duration, failed bool) {
+	auditIndexMetrics.mu.Lock()
+	defer auditIndexMetrics.mu.Unlock()
+	if failed {
+		auditIndexMetrics.fails++
+	} else {
+		auditIndexMetrics.builds++
+		auditIndexMetrics.lastBuildMS = d.Milliseconds()
+		auditIndexMetrics.lastEntries = entries
+		auditIndexMetrics.lastAt = time.Now()
+	}
+}
+
+// AuditIndexStatsSnapshot 索引计量快照（诊断注入面读取口）
+func AuditIndexStatsSnapshot() AuditIndexStats {
+	auditIndexMetrics.mu.Lock()
+	defer auditIndexMetrics.mu.Unlock()
+	out := AuditIndexStats{
+		Builds:        auditIndexMetrics.builds,
+		BuildFailures: auditIndexMetrics.fails,
+		LastBuildMS:   auditIndexMetrics.lastBuildMS,
+		LastEntries:   auditIndexMetrics.lastEntries,
+	}
+	if !auditIndexMetrics.lastAt.IsZero() {
+		out.LastBuildAt = auditIndexMetrics.lastAt.Format(time.RFC3339)
+	}
+	return out
+}
+
+// ensureIndex 索引就绪保障：ready 直接返回；未就绪则参与单飞构建——首个到达
+// 者原地同步构建（磁盘 IO 全程不持 r.mu），其余在锁外等待同一结果。构建失败
+// 返回错误且不缓存失败：同一时刻排队的等待者按到达序逐个接棒重试，直至成功
+// 或无人再问；启动预热（WarmIndex）与首用同步重建走同一语义，无旁路
+func (r *auditLogRepo) ensureIndex() error {
+	r.mu.Lock()
+	for !r.ready {
+		if r.building {
+			// 已有构建者在途：等同一结果（单飞），醒来后重查状态
+			done := r.buildDone
+			r.mu.Unlock()
+			<-done
+			r.mu.Lock()
+			continue
+		}
+		// 本调用者成为构建者
+		r.building = true
+		r.buildDone = make(chan struct{})
+		r.mu.Unlock()
+		err := r.buildIndex()
+		r.mu.Lock()
+		r.building = false
+		close(r.buildDone)
+		if err != nil {
+			r.mu.Unlock()
+			return err
+		}
+		// 成功：ready 已在 buildIndex 置位，for 条件退出循环
+	}
+	r.mu.Unlock()
+	return nil
+}
+
+// buildIndex 全目录一遍读建索引：doc.List 键快照 + 逐键 doc.Get 只解码 id/time
+// 两个字段（定位只需复合键，Detail 等其余字段留给翻页回读）。读不出/解不开的
+// 文件跳过（与被替换的 loadSorted 同口径——坏条目不进索引也不删盘上文件）。
+// 构建窗口内 Append 的事件落在 staging 暂存表，完成后锁内按 ID 去重合并——
+// 既不漏也不重。调用契约：仅在 ensureIndex 的 building=true 期间执行
+func (r *auditLogRepo) buildIndex() (err error) {
+	start := time.Now()
+	// 计量收口（P-20261223-8 S5）：构建次数/耗时/条数进诊断面——「审计列表
+	// 为什么慢」看这里就知道是不是刚付过一次全量构建
+	defer func() {
+		entries := 0
+		if err == nil {
+			r.mu.Lock()
+			entries = len(r.idx)
+			r.mu.Unlock()
+		}
+		recordAuditIndexBuild(entries, time.Since(start), err != nil)
+	}()
 	keys, _, err := r.doc.List(auditLogKind, ListOpts{})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	events := make([]AuditEvent, 0, len(keys))
+	idx := make([]auditIndexEntry, 0, len(keys))
 	for _, k := range keys {
 		data, err := r.doc.Get(auditLogKind, k)
 		if err != nil {
 			continue
 		}
+		var head struct {
+			ID   string    `json:"id"`
+			Time time.Time `json:"time"`
+		}
+		if json.Unmarshal(data, &head) != nil || head.ID == "" {
+			continue
+		}
+		idx = append(idx, auditIndexEntry{ID: head.ID, Time: head.Time})
+	}
+	sort.Slice(idx, func(i, j int) bool { return idxNewerThan(idx[i], idx[j]) })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// 构建者的键快照可能不含构建期间入账的事件（快照后落盘的），按 ID 去重
+	// 合并补齐——快照已收编的（快照前落盘）跳过
+	for id, en := range r.staging {
+		pos := sort.Search(len(idx), func(i int) bool { return !idxNewerThan(idx[i], en) })
+		if pos < len(idx) && idx[pos].ID == id {
+			continue
+		}
+		idx = append(idx, auditIndexEntry{})
+		copy(idx[pos+1:], idx[pos:])
+		idx[pos] = en
+	}
+	r.staging = nil
+	r.idx = idx
+	r.ready = true
+	return nil
+}
+
+// WarmIndex 实现 AuditLogStore.WarmIndex
+func (r *auditLogRepo) WarmIndex() error { return r.ensureIndex() }
+
+// ReconcileIndex 实现 AuditLogStore.ReconcileIndex（接口注释载明语义与取舍）。
+// 重建走 ensureIndex 单飞同语义：置 ready=false 后首个到达者原地重建、其余
+// 等待者等同一结果；重建窗口内 Append 走既有 staging 暂存合并线，清理面调用
+// 经各自 ensureIndex 加入等待——无旁路无第二套构建代码。在途构建时直接等它：
+// 其键快照若早于外部文件落盘则本轮收编不到，下一轮巡更再收敛（每日点位，
+// 不值得为它打断在途构建）
+func (r *auditLogRepo) ReconcileIndex() error {
+	r.mu.Lock()
+	if !r.ready {
+		r.mu.Unlock()
+		return r.ensureIndex()
+	}
+	n := len(r.idx)
+	r.mu.Unlock()
+	disk, err := r.doc.Count(auditLogKind, ListOpts{})
+	if err != nil {
+		return err
+	}
+	if disk <= n {
+		return nil
+	}
+	r.mu.Lock()
+	if r.building {
+		done := r.buildDone
+		r.mu.Unlock()
+		<-done
+		return r.ensureIndex()
+	}
+	r.ready = false
+	r.mu.Unlock()
+	return r.ensureIndex()
+}
+
+// Count 实现 AuditLogStore.Count
+func (r *auditLogRepo) Count() (int, error) {
+	r.mu.Lock()
+	if r.ready {
+		n := len(r.idx)
+		r.mu.Unlock()
+		return n, nil
+	}
+	r.mu.Unlock()
+	// 未就绪回落 doc.Count：只读目录项、不读文件内容；不为取个数触发全量构建
+	return r.doc.Count(auditLogKind, ListOpts{})
+}
+
+// indexInsert Append 落盘成功后的索引并入（内存操作，尽力而为无失败面）。
+// 三态分流：就绪→锁内二分插入；构建中→staging 暂存（构建完成后合并收编）；
+// 两者皆否（构建未启动）→ 无需内存动作，文件已落盘，首用 ensureIndex 的键
+// 快照天然收编。绝不等待构建：Append 是请求路径上的写入口，预热撞上盘忙
+// 窗口（分钟级）时阻塞入账 = 违背尽力而为红线
+func (r *auditLogRepo) indexInsert(e AuditEvent) {
+	en := auditIndexEntry{ID: e.ID, Time: e.Time}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.ready:
+		r.idxInsertLocked(en)
+	case r.building:
+		if r.staging == nil {
+			r.staging = make(map[string]auditIndexEntry)
+		}
+		r.staging[e.ID] = en
+	}
+}
+
+// idxInsertLocked 按复合序插入（须持 r.mu）：二分定位 + 同 ID 幂等（Append
+// 与构建快照收编同一事件时去重）。缓冲刷新的访客事件 Time 可比最新条目旧
+// （FlushViewAudits share/viewaudit.go 批量入账），落点由复合键决定而非队首
+func (r *auditLogRepo) idxInsertLocked(en auditIndexEntry) {
+	pos := sort.Search(len(r.idx), func(i int) bool { return !idxNewerThan(r.idx[i], en) })
+	if pos < len(r.idx) && r.idx[pos].ID == en.ID {
+		return
+	}
+	r.idx = append(r.idx, auditIndexEntry{})
+	copy(r.idx[pos+1:], r.idx[pos:])
+	r.idx[pos] = en
+}
+
+// indexRemove 自愈剔除：翻页回读单键失败（文件被外部删除/损坏隔离改名）或
+// 解码失败时把条目移出索引——下一轮 total 不再计它。线性扫描即可：失败是
+// 罕见路径，MaxAuditEntries 量级的顺序比对在微秒级
+func (r *auditLogRepo) indexRemove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.idx {
+		if r.idx[i].ID == id {
+			r.idx = append(r.idx[:i], r.idx[i+1:]...)
+			return
+		}
+	}
+}
+
+// fetchByKeys 按索引键序回读整页事件：只读这一页的键。回读在锁外（磁盘 IO
+// 不持 r.mu，构建/删除面不被长页读阻塞）；单键读失败/解不开 → 索引剔除并
+// 跳过（自愈 + 沿用全量读时代的 continue 语义：坏条目不删盘上文件）
+func (r *auditLogRepo) fetchByKeys(keys []string) ([]AuditEvent, error) {
+	events := make([]AuditEvent, 0, len(keys))
+	for _, k := range keys {
+		data, err := r.doc.Get(auditLogKind, k)
+		if err != nil {
+			r.indexRemove(k)
+			continue
+		}
 		var e AuditEvent
 		if json.Unmarshal(data, &e) != nil {
+			r.indexRemove(k)
 			continue
 		}
 		events = append(events, e)
 	}
-	sort.Slice(events, func(i, j int) bool { return newerThan(events[i], events[j]) })
 	return events, nil
 }
 
-// List 实现 AuditLogStore.List：倒序全序切片分页
+// List 实现 AuditLogStore.List：索引切片定位 + 本页单键回读。total = len(idx)
+// ——索引由 Append/CleanupBefore/EnforceMaxEntries 三口增量维护，恒等盘面全量
+// 有效条数。预热未完成时本调用同步等待单飞构建（与被替换的全量同步读同阻塞
+// 量级，唯一差异是结果留存为索引）；量级：每页成本从 O(N) 次文件读降为
+// O(页大小)，分页循环整轮恰读一遍
 func (r *auditLogRepo) List(limit, offset int) ([]AuditEvent, int, error) {
-	events, err := r.loadSorted()
-	if err != nil {
+	if err := r.ensureIndex(); err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 {
@@ -408,111 +716,125 @@ func (r *auditLogRepo) List(limit, offset int) ([]AuditEvent, int, error) {
 	if offset < 0 {
 		offset = 0
 	}
-	if offset >= len(events) {
-		return []AuditEvent{}, len(events), nil
+	r.mu.Lock()
+	total := len(r.idx)
+	if offset >= total {
+		r.mu.Unlock()
+		return []AuditEvent{}, total, nil
 	}
 	end := offset + limit
-	if end > len(events) {
-		end = len(events)
+	if end > total {
+		end = total
 	}
-	return events[offset:end], len(events), nil
+	keys := make([]string, 0, end-offset)
+	for _, en := range r.idx[offset:end] {
+		keys = append(keys, en.ID)
+	}
+	r.mu.Unlock()
+	events, err := r.fetchByKeys(keys)
+	// total 取回读后的 len(idx)：本页自愈剔除（外部删除）即刻反映在全量口径上
+	// ——与全量读时代「total = 可读条数」的契约同语义
+	r.mu.Lock()
+	total = len(r.idx)
+	r.mu.Unlock()
+	return events, total, err
 }
 
-// ListCursor 实现 AuditLogStore.ListCursor：倒序全序里取严格旧于锚点的页。
-// 同刻条目按 ID 破平，锚点条目自身与其同刻更「新」（ID 更大）一侧都排除在
-// 页外——它们已在上一页；窗口因此不重，（Time, ID）在事件全域无空隙故不漏。
-// 量级注记：读取面本就按保留窗口封顶（loadSorted 全量），键集谓词只是其上的
-// 收窄，不引入新量级成本
+// ListCursor 实现 AuditLogStore.ListCursor：复合序二分定位「严格旧于锚点」的
+// 首位置，再取 limit 个键回读。谓词与全量扫描时代的遍历筛选逐字同一，索引
+// 恒持同一比较器的序——同刻条目按 ID 破平，锚点条目自身与其同刻更「新」（ID
+// 更大）一侧都排除在页外（它们已在上一页）；窗口因此不重，（Time, ID）在事件
+// 全域无空隙故不漏
 func (r *auditLogRepo) ListCursor(limit int, afterTime time.Time, afterID string) ([]AuditEvent, int, error) {
-	events, err := r.loadSorted()
-	if err != nil {
+	if err := r.ensureIndex(); err != nil {
 		return nil, 0, err
 	}
-	total := len(events)
 	if limit <= 0 {
 		limit = auditListDefault
 	}
-	page := make([]AuditEvent, 0, limit)
-	for _, e := range events {
-		if afterTime.IsZero() ||
-			e.Time.Before(afterTime) ||
-			(e.Time.Equal(afterTime) && e.ID < afterID) {
-			page = append(page, e)
-			if len(page) == limit {
-				break
-			}
-		}
+	r.mu.Lock()
+	total := len(r.idx)
+	start := 0
+	if !afterTime.IsZero() {
+		start = sort.Search(total, func(i int) bool {
+			en := r.idx[i]
+			return en.Time.Before(afterTime) || (en.Time.Equal(afterTime) && en.ID < afterID)
+		})
 	}
-	return page, total, nil
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	keys := make([]string, 0, end-start)
+	for _, en := range r.idx[start:end] {
+		keys = append(keys, en.ID)
+	}
+	r.mu.Unlock()
+	events, err := r.fetchByKeys(keys)
+	// total 取回读后的 len(idx)（同 List：自愈剔除即刻反映，恒为「可读条数」）
+	r.mu.Lock()
+	total = len(r.idx)
+	r.mu.Unlock()
+	return events, total, err
 }
 
-// CleanupBefore 实现 AuditLogStore.CleanupBefore
+// CleanupBefore 实现 AuditLogStore.CleanupBefore：索引二分定位 Time ≤ before
+// 的尾段（删除谓词 = !After(before)，与全量读时代的逐条判定逐字同一口径），
+// 逐键 doc.Delete 后移出索引——零内容读，清理面的读成本随读面改索引归零
 func (r *auditLogRepo) CleanupBefore(before time.Time) (int, error) {
-	keys, _, err := r.doc.List(auditLogKind, ListOpts{})
-	if err != nil {
+	if err := r.ensureIndex(); err != nil {
 		return 0, err
 	}
+	r.mu.Lock()
+	start := sort.Search(len(r.idx), func(i int) bool { return !r.idx[i].Time.After(before) })
+	keys := make([]string, 0, len(r.idx)-start)
+	for _, en := range r.idx[start:] {
+		keys = append(keys, en.ID)
+	}
+	r.mu.Unlock()
 	removed := 0
 	for _, k := range keys {
-		data, err := r.doc.Get(auditLogKind, k)
-		if err != nil {
-			continue
-		}
-		var e AuditEvent
-		if json.Unmarshal(data, &e) != nil || e.Time.After(before) {
-			continue
-		}
 		if r.doc.Delete(auditLogKind, k) == nil {
 			removed++
+			r.indexRemove(k)
 		}
 	}
 	return removed, nil
 }
 
 // EnforceMaxEntries 实现 AuditLogStore.EnforceMaxEntries（P-20261004-80）。
-// 量级注记：常规路径（未超限）只花一次目录列举即短路返回——这是每日巡更的
-// 常态；超限才逐条读时间按 (Time, ID) 复合序倒排（与 List/ListCursor 同一
-// 比较器，「最旧」全仓只有一个定义），删到恰好 max 条。O(N) 小文件读只在
-// 超限日发生，每日一次的巡更点位可承受；不放 Append 惰性剪枝（inbox 环形
-// 20 条同款思路在这里不成立）——Append 在请求路径上，逐条全目录扫描是
-// N+1 反模式。坏条目与 CleanupBefore 同口径跳过不删（不借机清垃圾）。
-// 并发注记：删除集取自读取时刻的键清单，巡更期间新 Append 的事件键不在集内
-// 不会被误删；与时间窗清理先后执行互不依赖（filestore 锁既有惯例保单文档一致性）
+// 量级注记：常规路径（未超限）只花一次索引长度判定即短路返回、零文件读——
+// 这是每日巡更的常态（此前哪怕不超限也要一次全目录列举）；超限才删**索引
+// 快照**里最旧的 len−max 条（与 List/ListCursor 同一比较器，「最旧」全仓只有
+// 一个定义）。不放 Append 惰性剪枝（inbox 环形 20 条同款思路在这里不成立）
+// ——Append 在请求路径上，逐条全目录扫描是 N+1 反模式。坏条目在构建期已
+// 排除在索引外，不借机清垃圾的口径不变。
+// 并发注记（快照语义保留）：删除集取自锁定瞬间的索引快照，巡更期间新 Append
+// 的事件不在集内不会被误删；与时间窗清理先后执行互不依赖（filestore 锁既有
+// 惯例保单文档一致性）
 func (r *auditLogRepo) EnforceMaxEntries(max int) (int, error) {
 	if max <= 0 {
 		return 0, nil
 	}
-	keys, _, err := r.doc.List(auditLogKind, ListOpts{})
-	if err != nil {
+	if err := r.ensureIndex(); err != nil {
 		return 0, err
 	}
-	if len(keys) <= max {
+	r.mu.Lock()
+	total := len(r.idx)
+	if total <= max {
+		r.mu.Unlock()
 		return 0, nil
 	}
-	type keyedEvent struct {
-		key string
-		e   AuditEvent
+	keys := make([]string, 0, total-max)
+	for _, en := range r.idx[max:] {
+		keys = append(keys, en.ID)
 	}
-	events := make([]keyedEvent, 0, len(keys))
-	for _, k := range keys {
-		data, err := r.doc.Get(auditLogKind, k)
-		if err != nil {
-			continue
-		}
-		var e AuditEvent
-		if json.Unmarshal(data, &e) != nil {
-			continue
-		}
-		events = append(events, keyedEvent{key: k, e: e})
-	}
-	if len(events) <= max {
-		return 0, nil
-	}
-	sort.Slice(events, func(i, j int) bool { return newerThan(events[i].e, events[j].e) })
+	r.mu.Unlock()
 	removed := 0
-	for _, ke := range events[max:] {
-		if r.doc.Delete(auditLogKind, ke.key) == nil {
+	for _, k := range keys {
+		if r.doc.Delete(auditLogKind, k) == nil {
 			removed++
+			r.indexRemove(k)
 		}
 	}
 	if removed > 0 {

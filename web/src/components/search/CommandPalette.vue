@@ -4,6 +4,7 @@
 // - 否则：文件模式，模糊匹配过滤当前项目文件列表（utils/fuzzy 子序列打分排序）
 // 快捷键：↑↓ 选择、Enter 执行、Esc 双层退出（有查询先清、空查询才关，P-20261004-95）
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { revealRow } from '../../utils/workspaceScroll'
 import { useVirtualList } from '@vueuse/core'
 import { NIcon, NInput } from 'naive-ui'
 import { SearchOutline, ChevronForwardOutline, DocumentTextOutline, ServerOutline } from '@vicons/ionicons5'
@@ -136,6 +137,7 @@ interface RenderGroup {
 }
 
 const groups = computed<RenderGroup[]>(() => {
+  if (!props.show) return []
   if (isCommandMode.value) {
     // 模糊打分排序：标题命中 ×2，关键词/分类兜底；frecency 只做同分破平
     // （P-20261005-200）——动态命令族（切分支/诊断主机/模板/设置分区）标题同构，
@@ -286,16 +288,18 @@ const flatRows = computed<FlatRow[]>(() => {
   return rows
 })
 
-// 键盘选中索引 → 扁平行索引（scrollTo 定位用）
-const actionableRow = computed(() => {
-  const m = new Map<number, number>()
-  flatRows.value.forEach((r, i) => {
-    if (r.kind === 'item') m.set(r.globalIndex, i)
-  })
-  return m
+// 分组标题与结果行高度不同，按结果集缓存偏移，连续按键无需重新累计。
+const itemBounds = computed(() => {
+  const bounds: { top: number; height: number }[] = []
+  let top = 0
+  for (const row of flatRows.value) {
+    if (row.kind === 'item') bounds.push({ top, height: row.height })
+    top += row.height
+  }
+  return bounds
 })
 
-const { list: visibleRows, containerProps: paletteContainerProps, wrapperProps: paletteWrapperProps, scrollTo } =
+const { list: visibleRows, containerProps: paletteContainerProps, wrapperProps: paletteWrapperProps } =
   useVirtualList(flatRows, { itemHeight: (i: number) => flatRows.value[i]?.height ?? 44, overscan: 12 })
 
 watch(() => props.show, async (val) => {
@@ -329,6 +333,12 @@ function enterCommandsMode() {
   query.value = '>'
   inputRef.value?.focus()
 }
+
+watch([isCommandMode, normalizedQuery], () => {
+  selectedIndex.value = 0
+  const el = paletteContainerProps.ref.value
+  if (el) el.scrollTop = 0
+})
 
 watch(flatItems, () => {
   if (selectedIndex.value >= flatItems.value.length) {
@@ -367,6 +377,7 @@ function openFallbackSearch() {
 }
 
 function onInputKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
   // 面板打开期间 Ctrl/Cmd+Shift+P = 切换命令模式。全局 handler 对打开的弹窗让位
   // （useLayoutKeyboard isDialogOpen 提前 return），「直达命令模式」的已打开态由
   // 面板自己承接，否则面板开着时该快捷键完全失效，与 VS Code 惯例不符
@@ -376,7 +387,14 @@ function onInputKeydown(e: KeyboardEvent) {
     enterCommandsMode()
     return
   }
-  if (e.key === 'ArrowDown') {
+  if (e.key === 'PageDown' || e.key === 'PageUp') {
+    e.preventDefault()
+    const height = paletteContainerProps.ref.value?.clientHeight ?? 0
+    const step = Math.max(1, Math.floor(height / (itemBounds.value[selectedIndex.value]?.height || 44)) - 1)
+    const target = selectedIndex.value + (e.key === 'PageDown' ? step : -step)
+    selectedIndex.value = Math.max(0, Math.min(target, flatItems.value.length - 1))
+    scrollSelectedIntoView()
+  } else if (e.key === 'ArrowDown') {
     e.preventDefault()
     selectedIndex.value = Math.min(selectedIndex.value + 1, Math.max(0, flatItems.value.length - 1))
     scrollSelectedIntoView()
@@ -425,8 +443,8 @@ function onInputKeydown(e: KeyboardEvent) {
 
 function scrollSelectedIntoView() {
   nextTick(() => {
-    const row = actionableRow.value.get(selectedIndex.value)
-    if (row !== undefined) scrollTo(row)
+    const row = itemBounds.value[selectedIndex.value]
+    if (row) revealRow(paletteContainerProps.ref.value, row.top, row.height)
   })
 }
 

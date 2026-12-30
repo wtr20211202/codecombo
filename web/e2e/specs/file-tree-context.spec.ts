@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { DEFAULT_PASSWORD, fixedLocale, gotoAndUnlock, projectCardByName } from '../../tests/helpers'
+import { DEFAULT_PASSWORD, fixedLocale, gotoAndUnlock, projectCardByName, ensureFileTreeVisible } from '../../tests/helpers'
 import { API_BASE } from '../../tests/api-base'
 
 // 文件树右键菜单 / 内联新建 / 重命名 / 删除 回归。
@@ -47,12 +47,10 @@ async function enterProject(page: Page) {
   const projectCard = projectCardByName(page, 'simple-coding').first()
   await projectCard.click()
   await page.waitForURL('**/project')
-  // uiState 会恢复上次的侧栏视图，rail「项目文件」是 toggle——奇数次点击保证最终打开
-  for (let i = 0; i < 3; i++) {
-    if (await page.getByText('README.md').isVisible().catch(() => false)) return
-    await page.locator('.rail-btn[title="项目文件"]').click()
-    await page.waitForTimeout(800)
-  }
+  // uiState 会恢复上次的侧栏视图——归一化收敛到共享助手 ensureFileTreeVisible
+  // （rail-files active 类判开关；原先「奇数次盲点 toggle」在树已渲染但面板
+  // 恰好开着时会把面板关掉，助手只在非 active 时点击，探针可见性由 revealProbe 兜）
+  await ensureFileTreeVisible(page)
 }
 
 // 反复收起/展开 docs 直到探针可见（展开态在 uiState 恢复 + 虚拟列表重渲染下有竞态）

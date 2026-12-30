@@ -14,6 +14,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const dialog = useAddProjectDialog(() => emit('added'))
 
+function submitOnEnter(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229 || e.repeat || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+  e.preventDefault()
+  void dialog.handleAddPositiveClick()
+}
+
 watch(() => props.show, (v) => {
   if (v && !dialog.show.value) dialog.openAddModal()
   else if (!v && dialog.show.value) dialog.show.value = false
@@ -28,6 +34,8 @@ watch(dialog.show, (v) => {
   <n-modal
     :show="dialog.show.value"
     preset="dialog"
+    class="workspace-form-dialog"
+    :show-icon="false"
     :title="t('home.addTitle')"
     :positive-text="dialog.addPositiveText.value"
     :negative-text="t('common.cancel')"
@@ -47,17 +55,26 @@ watch(dialog.show, (v) => {
         name="local"
         :tab="t('home.clone.tabLocal')"
       >
-        <div style="display: flex; flex-direction: column; gap: 12px; padding-top: 8px">
+        <div class="project-fields">
           <div>
             <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 6px">
               {{ t('home.projectPath') }}
             </div>
             <PathInput
               v-model:value="dialog.newProjectPath.value"
+              :input-label="t('home.projectPath')"
+              :disabled="dialog.addingLocal.value"
               :placeholder="t('home.pathPlaceholder')"
               @paste="dialog.onLocalPaste($event, 'path')"
               @enter="dialog.handleAddPositiveClick"
             />
+            <div
+              v-if="dialog.pathMissing.value"
+              class="project-field-error"
+              role="alert"
+            >
+              {{ t('home.warningPath') }}
+            </div>
             <!-- 克隆建议（P-20261003-170）：本地 tab 粘贴到远程 URL 形态 → 行内
                  建议一键切克隆并预填，可忽略不强制；LocaleSuggestBar 同族
                  （建议而非警示：中性底 + accent 蓝主动作） -->
@@ -96,6 +113,9 @@ watch(dialog.show, (v) => {
             </div>
             <n-input
               v-model:value="dialog.newProjectName.value"
+              :input-props="{ 'aria-label': t('home.projectName') }"
+              :disabled="dialog.addingLocal.value"
+              @keydown.enter="submitOnEnter"
               :placeholder="t('home.namePlaceholder')"
               @paste="dialog.onLocalPaste($event, 'name')"
               @update:value="(v: string) => { dialog.nameManuallyEdited.value = !!v }"
@@ -106,6 +126,7 @@ watch(dialog.show, (v) => {
 
       <n-tab-pane
         name="clone"
+        :disabled="dialog.addingLocal.value"
         :tab="t('home.clone.tabClone')"
       >
         <div
@@ -139,7 +160,7 @@ watch(dialog.show, (v) => {
         </div>
         <div
           v-else
-          style="display: flex; flex-direction: column; gap: 12px; padding-top: 8px"
+          class="project-fields"
         >
           <div>
             <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 6px">
@@ -148,12 +169,13 @@ watch(dialog.show, (v) => {
             <div class="clone-url-row">
               <n-input
                 v-model:value="dialog.cloneUrl.value"
+                :input-props="{ 'aria-label': t('home.clone.repoUrl') }"
                 :placeholder="t('home.clone.repoUrlPlaceholder')"
                 data-testid="clone-url-input"
                 @blur="dialog.onCloneUrlBlur"
                 @focus="dialog.onCloneUrlFocus"
                 @click="dialog.onCloneUrlFocus"
-                @keyup.enter="dialog.handleAddPositiveClick"
+                @keydown.enter="submitOnEnter"
               />
               <!-- 克隆 URL 历史下拉（P-20261003-251）：聚焦出最近克隆 URL，前缀过滤，
                    点选回填；mousedown.prevent 保输入框焦点（点击不先触发 blur）——
@@ -302,6 +324,7 @@ watch(dialog.show, (v) => {
             </div>
             <PathInput
               v-model:value="dialog.cloneDir.value"
+              :input-label="t('home.clone.targetDir')"
               :placeholder="t('home.clone.targetDirPlaceholder')"
               @select="dialog.markCloneDirSelect"
             />
@@ -349,6 +372,8 @@ watch(dialog.show, (v) => {
             </div>
             <n-input
               v-model:value="dialog.cloneName.value"
+              :input-props="{ 'aria-label': t('home.projectName') }"
+              @keydown.enter="submitOnEnter"
               :placeholder="t('home.namePlaceholder')"
               @update:value="(v: string) => { dialog.cloneNameManuallyEdited.value = !!v }"
             />
@@ -360,6 +385,17 @@ watch(dialog.show, (v) => {
 </template>
 
 <style scoped>
+.project-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-top: var(--space-2);
+}
+.project-field-error {
+  color: var(--accent-red);
+  font-size: var(--fs-meta-min);
+  margin-top: var(--space-1);
+}
 /* URL 输入 + 拉取分支小钮同行（P-20261003-93）：预取是可选加速，小钮弱于主操作；
    行容器 relative 兼作 URL 历史下拉（P-20261003-251）的锚定容器 */
 .clone-url-row {

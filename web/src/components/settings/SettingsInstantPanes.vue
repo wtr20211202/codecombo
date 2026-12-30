@@ -83,7 +83,8 @@ const { t } = useI18n()
     />
   </div>
 
-  <!-- 系统监控（决策门 M5.2 观测侧用户入口；新指标在此 tab 内扩展） -->
+  <!-- 系统监控（决策门 M5.2 观测侧用户入口；新指标在此 tab 内扩展）。
+       active=分区激活才轮询（P-20261212-1 轮询门控：v-show 常驻但离开即停） -->
   <div
     v-show="activeTab === 'monitor'"
     class="content-pane"
@@ -92,7 +93,7 @@ const { t } = useI18n()
     <h3 class="pane-title">
       {{ t('settingsTabs.monitor') }}
     </h3>
-    <SystemMonitorPanel />
+    <SystemMonitorPanel :active="activeTab === 'monitor'" />
     <!-- 服务日志（P-20261008-15）：本机服务自身运行日志的只读查看面——
          诊断分区内「能看指标也能看原文」，服务异常免登机 tail -->
     <ServerLogsSection />

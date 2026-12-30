@@ -425,3 +425,31 @@ func TestScrollbackBuffer_EarliestTime(t *testing.T) {
 		t.Fatal("零值构造缓冲（无锚点环）应诚实返回 false")
 	}
 }
+
+// Written / ScrollbackReader.End 访问器（P-20261216-2 订阅重播种偏移对齐）：
+// 写入偏移单调、快照终点捕获时点定格
+func TestScrollbackWrittenAndReaderEnd(t *testing.T) {
+	b := NewScrollbackWithCapacity(4 * 1024)
+	if b.Written() != 0 {
+		t.Fatalf("fresh buffer Written = %d, want 0", b.Written())
+	}
+	b.Write([]byte("hello\n"))
+	if b.Written() != 6 {
+		t.Fatalf("Written = %d, want 6", b.Written())
+	}
+	r := b.SnapshotReader(0)
+	if r.End() != 6 {
+		t.Fatalf("reader End = %d, want 6 (capture-time written)", r.End())
+	}
+	if r.Len() != 6 {
+		t.Fatalf("reader Len = %d, want 6", r.Len())
+	}
+	// 后续写入推进 Written，不改变已捕获窗口的终点
+	b.Write([]byte("world\n"))
+	if b.Written() != 12 {
+		t.Fatalf("Written after more writes = %d, want 12", b.Written())
+	}
+	if r.End() != 6 {
+		t.Fatalf("captured End drifted after writes: %d, want 6", r.End())
+	}
+}

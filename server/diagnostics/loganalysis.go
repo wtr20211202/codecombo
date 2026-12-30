@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
 	"regexp"
 	"sort"
@@ -91,6 +92,21 @@ type analyzer struct {
 	slowUnparsed int64
 	ginLines     int64
 
+	// 访问日志自动摘要聚合面（P-20261223-8 S6，全部有界——常量见 accesssummary.go）
+	routes         map[string]*routeAccess
+	routesDropped  int64
+	slow8          []accessSlowRow
+	slow8Capped    int64
+	wsMinute       map[string]int64
+	wsMinuteCapped bool
+	wsConn         struct {
+		connections int64
+		shortLived  int64
+	}
+	diagExport accessDiagExport
+	// rng 蓄水采样随机源（扫描单线程消费；seed 固定=同输入同输出，摘要可复现）
+	rng *rand.Rand
+
 	// 错误签名
 	sigs     map[string]*errorSignature
 	sigOrder []string
@@ -106,11 +122,14 @@ type analyzer struct {
 
 func newAnalyzer(red *Redactor) *analyzer {
 	return &analyzer{
-		red:     red,
-		budget:  logAnalysisMaxBytes,
-		errBuf:  &strings.Builder{},
-		sigs:    map[string]*errorSignature{},
-		gapFill: -1,
+		red:      red,
+		budget:   logAnalysisMaxBytes,
+		errBuf:   &strings.Builder{},
+		sigs:     map[string]*errorSignature{},
+		gapFill:  -1,
+		routes:   map[string]*routeAccess{},
+		wsMinute: map[string]int64{},
+		rng:      rand.New(rand.NewSource(1)), // 固定 seed：同输入同输出（可复现摘要）
 	}
 }
 
@@ -256,6 +275,9 @@ func (a *analyzer) scanSegment(f *os.File, entryName string, from, to int64, st 
 				a.slowParsed++
 				a.slow = append(a.slow, sr)
 			}
+			// 访问日志自动摘要聚合（P-20261223-8 S6）：分位数/冻结事件/WS/
+			// 诊断导出摩擦面，同一次解析顺手收集
+			a.observeAccessRequest(sr)
 			a.observeGap(sr.completedAt, a.red.Line(truncate(line, 400)))
 		} else if strings.Contains(line, "[GIN]") {
 			a.slowUnparsed++
@@ -579,6 +601,12 @@ func (a *analyzer) renderStallsFile(now time.Time, red *Redactor) string {
 		for _, s := range snap.Stalls {
 			fmt.Fprintf(&b, "%s .. %s dur=%dms mono=%dms inflight=%d->%d suspect=%s\n",
 				s.StartedAt, s.EndedAt, s.DurationMS, s.MonoDeltaMS, s.InflightAtStart, s.InflightAtEnd, s.Suspect)
+			// 归类提示（P-20261223-8 S2）：把这次排障靠旁证人工推断的判定内建
+			b.WriteString("  " + stallHint(s) + "\n")
+			if s.Overlap != nil {
+				fmt.Fprintf(&b, "  overlap: %d request(s) in ring, max %dms, routes: %s (sampled %s)\n",
+					s.Overlap.Count, s.Overlap.MaxDurationMS, strings.Join(s.Overlap.Routes, ", "), s.Overlap.SampledAt)
+			}
 		}
 	}
 	b.WriteString("\n## log gaps (>=60s without a completed request)\n")
@@ -723,4 +751,5 @@ func (logAnalysisStep) run(env *stepEnv) {
 	env.board.an = an
 	env.board.errorsText = renderErrors(an)
 	env.board.summaryText = renderLogSummary(stats)
+	env.board.accessSummaryJSON = renderAccessSummaryJSON(an, env.opts.Now)
 }

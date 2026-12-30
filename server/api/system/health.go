@@ -28,6 +28,11 @@ import (
 // P-20261004-125 增 git 子进程并发面三字段：全局并发门（server/git/
 // globalgate.go）的运行时水位——当前并发进程/排队等待/排队峰值（上限标定
 // 观测面），metrics 注册值直取（指标名常量在 git 包，防字符串漂移）
+//
+// P-20261212-1 增 resources 分组：进程常驻内存（RSS，非 MemStats.Sys 的
+// 「申请过的总量」口径）+ 整机内存水位（3s 节流缓存 + single-flight 采样，
+// 见 resources.go）。darwin 采样含两路子进程，最坏阻塞本请求约 2.5s——
+// 值班卡 30s 轮询晚一窗无功能影响（timeline 中间件如记慢请求，如实可见）。
 func InstanceHealth(c *gin.Context) {
 	snap := metrics.Snapshot()
 	failCount, lastFail := auditWriteFailFields()
@@ -41,5 +46,6 @@ func InstanceHealth(c *gin.Context) {
 		"gitRunning":         metrics.GaugeValue(git.MetricRunning),
 		"gitWaiting":         metrics.GaugeValue(git.MetricWaiting),
 		"gitWaitingPeak":     metrics.GaugeValue(git.MetricWaitingPeak),
+		"resources":          resourcesSnapshot(), // 内存资源（进程 RSS + 整机水位；缺席为 null）
 	})
 }

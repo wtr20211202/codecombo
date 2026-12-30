@@ -476,7 +476,12 @@ export default {
   },
   settings: {
     saveHint: '保存（Ctrl+S）',
+    // 远程实例上下文保存主设置包成功的本机说明（P-20261218-1，http.ts 响应拦截器
+    // 触发）：只断言已核实事实——不写「所有设置」（Git/远程主机/部署/迁移等分区
+    // 本就作用于当前实例）；不承载跳转动作（迁移入口在设置弹窗「迁移」分区）
+    savedToLocalHint: '已保存到本机实例（不随实例切换）——当前远程实例「{instance}」不受影响；需要同步请用设置里的迁移',
     title: '设置',
+    instanceBadgeTip: '当前实例：{instance}。以下设置保存到本机、不随实例切换：外观、快捷键、通用与终端的主设置项、工作区备份、API 令牌、远程接入的隧道档案、安全里的 TLS/数据保留/审批规则/敏感词、通知里的声音与免打扰、关于里的更新开关。其余（凭据、SSH 密钥、锁配置、Git、远程主机与部署、迁移、定时任务、哨兵、通知推送、更新动作、路径浏览等）作用于当前实例。',
     autoFetch: '定期拉取 (Auto-fetch)',
     autoFetchDesc: '定期从远程拉取更新',
     externalAccessUrl: '外部访问地址',
@@ -2823,7 +2828,7 @@ export default {
       confirm: '创建分享',
       confirmUnfiltered: '仍然创建（未过滤）',
       egressTitle: '确认关闭敏感值遮蔽？',
-      egressIntroLive: '「{name}」的直播将不再遮蔽输出：令牌、密码、密钥等敏感值会原样展示给所有打开链接的人。仅在内网协作、接收方可信时继续。',
+      egressIntroLive: '「{name}」的直播将不再遮蔽输出：令牌、密码、密钥等敏感值会原样展示给所有打开链接的人，访客还可回看该会话此前整段输出。仅在内网协作、接收方可信时继续。',
       egressIntroFrozen: '「{name}」的输出快照将不再遮蔽敏感值：原文会写入快照并原样展示，链接 24 小时内强制失效。仅在内网协作、接收方可信时继续。',
       egressConfirm: '我知道风险，继续创建',
       modeMismatch: '该会话已有进行中的直播，已沿用其原遮蔽设置；如需更改请先「结束直播」后重新分享',
@@ -3163,6 +3168,9 @@ export default {
     groupNameLabel: '目录名',
     groupActions: '目录操作',
     groupEmpty: '暂无主机，拖拽主机到此或右键移动',
+    // 目录分组/主机排序（P-20261216-1）：上移/下移与 settings.agentTaskTemplates 同词
+    moveUp: '上移',
+    moveDown: '下移',
     moveToGroup: '移动到目录',
     rootGroup: '未分组',
     copyHost: '复制主机',
@@ -3919,6 +3927,11 @@ export default {
   },
   errors: {
     network: '网络连接异常，请检查服务是否启动',
+    // 超时与断连分文案（P-20261223-5 S4）：客户端超时多半是「服务活着只是慢」，
+    // 与真断连（network）分开说——秒数取请求自身的 timeout 上限，为 0/缺省时
+    // 用无秒数措辞（timeoutNoSec）
+    timeout: '请求超过 {sec} 秒未返回，服务可能正忙',
+    timeoutNoSec: '请求长时间未返回，服务可能正忙',
     auth: '登录已失效，请重新认证',
     forbidden: '没有权限执行此操作',
     notFound: '资源不存在或已被删除',
@@ -4779,6 +4792,18 @@ export default {
     },
     searchPlaceholder: '搜索项目…',
     sortRecent: '最近打开',
+    projects: '我的项目',
+    addLocal: '添加本地目录',
+    otherProjects: '其他项目',
+    sortBy: '项目排序',
+    searchHint: '可按项目名、路径或分支搜索',
+    clearSearch: '清空搜索',
+    noMatches: '没有匹配的项目',
+    loadFailed: '无法加载项目列表',
+    openMatch: '回车打开',
+    projectOptions: '管理项目「{name}」',
+    ahead: '有 {count} 个提交尚未推送',
+    behind: '落后远端 {count} 个提交',
     sortName: '按名称',
     sortBranch: '按分支',
   },
@@ -6044,6 +6069,8 @@ export default {
     changesCount: '变更文件',
     hasUpdate: '有新版本',
     copyRemote: '复制远程地址',
+    // 版本徽标缺席占位（P-20261208-2）：挂载期静默拉取失败自愈期间悬停说明
+    versionLoadingTip: '版本信息加载中，稍后自动重试',
     // 文件监听降级微标（P-20261006-34）：持续态常驻可见，悬停说明浅层扫描
     // 边界与恢复条件（auto/manual 恢复条件不同故分两条）
     watchFallback: '轮询降级中',
@@ -7558,7 +7585,7 @@ export default {
       migration: '迁移 换机 迁实例 配置包 全量包 轻装包 scpkg 口令信封 整机搬家 migration',
       notifications: '通知 桌面 提醒 声音 阈值 分类 测试 免打扰 notification desktop notify sound threshold category test dnd',
       deploy: '远程部署 部署 上传 发布 主机 rsync deploy upload release host',
-      monitor: '系统监控 监控 内存 堆 goroutine gc 健康 运行时长 趋势 磁盘 水位 空间 服务日志 运行日志 排障 monitor memory heap health uptime trend disk usage server log',
+      monitor: '系统监控 监控 内存 堆 常驻 RSS goroutine gc 健康 运行时长 趋势 磁盘 水位 空间 整机内存 物理内存 服务日志 运行日志 排障 monitor memory heap health uptime trend disk usage resident machine rss server log',
       about: '关于 版本 构建 提交 平台 about version build commit platform',
       keymap: '快捷键 键位 改键 按键 绑定 快捷方式 终端键 编辑器键 书签键 字号 keymap shortcut key binding rebind hotkey terminal editor',
     },
@@ -7570,16 +7597,31 @@ export default {
     autoRefreshHint: '每 {sec} 秒自动刷新；长会话请关注内存水位趋势',
     heapAlloc: '存活堆内存',
     heapAllocHint: '当前存活对象的堆内存占用（GC 后仍持有的部分）',
-    sysMem: '进程内存',
-    sysMemHint: '进程向操作系统申请的内存总量',
+    // 进程常驻内存（P-20261212-1）：替代误导性的 sysMem（MemStats.Sys 申请
+    // 总量口径，基本只增不减）——原 Sys 值降级进悬停提示
+    rssMem: '进程常驻内存',
+    rssMemHint: '常驻集（RSS，含共享页）为真实占用；向系统申请的预留总量 {sys}，含已归还、基本只增不减',
+    rssPrivateHint: '私有提交 {v}（Windows）',
     gcCount: 'GC 次数',
     goroutines: 'Goroutine 数',
     uptime: '运行时长',
     trendTitle: '内存水位趋势',
     trendHeap: '存活堆',
-    trendSys: '进程',
+    trendRss: '进程常驻',
     trendPeak: '峰值 {v}',
     trendEmpty: '采集中，约 20 秒后可看趋势',
+    // 整机内存（P-20261212-1）：整机内存水位卡 + 巡检通知模板
+    //（monitor.memory.notify.* 前缀；名避既有「内存水位趋势」卡）
+    memory: {
+      title: '整机内存',
+      hint: '整机物理内存水位：超 80% 黄、超 90% 红；容器/WSL 内为宿主机视图，可用口径随平台',
+      notify: {
+        warn: '内存水位超 80%',
+        crit: '内存告急',
+        warnBody: '已用 {pct}，可用 {free}（共 {total}）',
+        critBody: '已用 {pct}，可用 {free}（共 {total}）',
+      },
+    },
     // 服务日志（P-20261008-15）：设置·系统监控分区，本机服务运行日志只读查看面
     serverLog: {
       today: '今日',
@@ -7606,6 +7648,19 @@ export default {
       diagPreviewFailed: '体量预览失败（下载已开始）',
       diagClientReportFailed: '浏览器快照上传失败，本次诊断包不含浏览器报告（服务端证据照常下载）',
       diagTerminalEventsFailed: '终端事件上传失败，本次诊断包不含终端事件取证（诊断包照常下载）',
+      // 导出状态如实反馈（P-20261223-2 S4）：排队等待常驻读数 + 轮询 lastRun
+      // 如实提示成败；失败按 errCode 类别走 i18n，脱敏英文短文本只作次要详情
+      diagWaitingRunning: '上一次导出仍在进行（已 {n} 秒），完成后自动开始本次',
+      diagWaitingCooldown: '冷却中，{n} 秒后自动开始',
+      diagWaitTimeout: '等待上一次导出结束超时，本次未开始——请稍后重试',
+      diagExportStarting: '诊断包生成中…',
+      diagExporting: '诊断包生成中（已 {n} 秒）…',
+      diagDone: '诊断包已生成（{size}，用时 {seconds} 秒）；若浏览器未弹出下载请查看下载栏',
+      diagOutcomeUnknown: '未能确认本次导出结果——请查看浏览器下载栏',
+      diagFailedPlan: '诊断包生成失败（采集计划失败）',
+      diagFailedWrite: '诊断包生成失败（输出写入失败）',
+      diagFailedClient: '诊断包导出中断（浏览器连接中断）',
+      diagFailedUnknown: '诊断包导出失败',
       // 浏览器诊断（P-20261124-2 S1a⑤；P-20261126-2 P-2b 附带上传）：本地 JSON
       // 直接下载不经服务器，下载保底成功后异步附带进服务端会话窗；导出诊断包
       // 时前端会自动附带最新快照（P-20261127-1），不依赖先点本按钮

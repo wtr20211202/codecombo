@@ -259,6 +259,91 @@ test('会话管理：目录分组 + 主机移动 + 复制粘贴', async ({ page 
   // 删除目录与副本主机清理由 afterEach / 下一用例的 beforeEach 完成
 })
 
+// 排序（P-20261216-1）：分组 ⋯ 菜单上移/下移 + 组内主机 ⋯ 菜单上移——顶层菜单
+// 项合成点击可用（子菜单合成事件不可用，故排序收在顶层项；拖拽落位合成事件
+// 不可自动化，走手工清单随件）
+test('排序：分组菜单上移 + 组内主机菜单上移 + 端点禁用', async ({ page }) => {
+  test.skip(!wslUp, 'WSL 主机记录未播种或 sshd 不可达（跨拓扑金态无 WSL 域），跳过')
+  test.setTimeout(90000)
+  await fixedLocale(page)
+  await openRemoteView(page)
+
+  // 新建两目录（创建序即持久化序：排序甲、排序乙）
+  await page.locator('.sidebar-actions button').filter({ hasText: '新建目录' }).click()
+  await page.locator('.n-input input:visible').last().fill('排序甲')
+  await page.locator('button:visible').filter({ hasText: '确认' }).last().click()
+  await expect(page.locator('.host-group').filter({ hasText: '排序甲' })).toBeVisible({ timeout: 5000 })
+  await page.locator('.sidebar-actions button').filter({ hasText: '新建目录' }).click()
+  await page.locator('.n-input input:visible').last().fill('排序乙')
+  await page.locator('button:visible').filter({ hasText: '确认' }).last().click()
+  await expect(page.locator('.host-group').filter({ hasText: '排序乙' })).toBeVisible({ timeout: 5000 })
+  await expect(page.locator('.host-group .group-name').first()).toHaveText('排序甲')
+
+  // 分组菜单上移：乙的 ⋯「上移」→ 乙排到甲之前
+  const groupB = page.locator('.host-group').filter({ hasText: '排序乙' })
+  await groupB.locator('.group-more').click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '上移' }).first().click()
+  await expect(page.locator('.host-group .group-name').first()).toHaveText('排序乙', { timeout: 5000 })
+
+  // 端点禁用：甲（现第一位）菜单「上移」disabled（naive disabled 选项带 --disabled 类）
+  const groupA = page.locator('.host-group').filter({ hasText: '排序甲' })
+  await groupA.locator('.group-more').click()
+  await expect(
+    page.locator('.n-dropdown-option').filter({ hasText: '上移' }).first().locator('.n-dropdown-option-body'),
+  ).toHaveClass(/disabled/, { timeout: 5000 })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.n-dropdown-option')).toHaveCount(0)
+
+  // 组内主机上移：页内建第二台主机 → 卸载页（beacon 落定）→ uiState 直写两台入乙组
+  // （append 序 = hostIds 序：WSL、e2e-order-host），重进读回
+  const name = 'e2e-order-host'
+  await page.locator('.remote-header button').filter({ hasText: '添加主机' }).click()
+  const modal = page.locator('.n-modal').filter({ hasText: '新增远程主机' })
+  await expect(modal).toBeVisible({ timeout: 5000 })
+  const fieldInput = (label: string) =>
+    modal.locator('.n-form-item').filter({
+      has: page.locator('.n-form-item-label', { hasText: label }),
+    }).locator('input')
+  await fieldInput('名称').fill(name)
+  await fieldInput('主机').fill('203.0.113.98')
+  await fieldInput('登录用户').fill('root')
+  await modal.locator('button').filter({ hasText: '保存' }).click()
+  await expect(modal).toBeHidden({ timeout: 10000 })
+  await expect(page.locator('.host-card').filter({ hasText: name })).toBeVisible({ timeout: 10000 })
+
+  await page.goto('about:blank')
+  await page.waitForTimeout(400)
+  await moveHostToGroup('排序乙', 'WSL')
+  await moveHostToGroup('排序乙', name)
+  await openRemoteView(page)
+  const groupB2 = page.locator('.host-group').filter({ hasText: '排序乙' })
+  await expect(groupB2.locator('.host-card')).toHaveCount(2, { timeout: 10000 })
+  await expect(groupB2.locator('.host-card-name').first()).toHaveText('WSL')
+
+  // 第二台卡片 ⋯「上移」→ 与 WSL 换位
+  await groupB2.locator('.host-card').nth(1).locator('.host-card-more').click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '上移' }).first().click()
+  await expect(groupB2.locator('.host-card-name').first()).toHaveText(name, { timeout: 5000 })
+  await expect(groupB2.locator('.host-card-name').nth(1)).toHaveText('WSL')
+
+  // 清理本用例新增主机（组结构由下一用例 beforeEach clearRemoteConsoleState 清）
+  await page.goto('about:blank')
+  await page.waitForTimeout(400)
+  try {
+    const unlockRes = await fetch(BASE + '/api/lock/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: DEFAULT_PASSWORD }),
+    })
+    const token = ((await unlockRes.json()) as { token?: string }).token || ''
+    const headers = { 'X-Lock-Token': token }
+    const list = (await (await fetch(BASE + '/api/remotehosts', { headers })).json())?.data || []
+    for (const h of list as Array<{ id?: string; name?: string }>) {
+      if (h.name === name && h.id) await fetch(`${BASE}/api/remotehosts/${h.id}`, { method: 'DELETE', headers })
+    }
+  } catch { /* 清理失败不影响断言 */ }
+})
+
 test('页内主机管理：添加主机（弹窗）→ 卡片出现 → 菜单删除', async ({ page }) => {
   await fixedLocale(page)
   await openRemoteView(page)

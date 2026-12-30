@@ -1,6 +1,7 @@
 import type { CloneResult, CloneStatus } from './useCloneProgress'
 import { applyLockRejection, getUnlockToken, LOCK_REJECTED_CLOSE_CODE } from '@/stores/lock'
 import { recordWsLifecycle } from '@/utils/wsLifecycle'
+import { getCurrentInstanceContext } from '@/api/http'
 import i18n from '@/i18n'
 
 /**
@@ -22,6 +23,13 @@ export function parseCloneProgress(line: string): number | null {
 
 export function getCloneWSUrl(taskId: string): string {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  // 随当前实例（P-20261213-1）：克隆 REST（POST /clone）已解除本机固定跟随实例，
+  // WS 裸写 /ws/clone 会让远程上下文的克隆进度永久失联——远程走 /ws/proxy/<id>
+  // 通用转发（与终端/通知 WS 同链路）。断线重连按重连时刻的当前实例重拼
+  const { instanceId, isRemote } = getCurrentInstanceContext()
+  if (isRemote && instanceId) {
+    return `${protocol}//${location.host}/ws/proxy/${instanceId}/clone/${taskId}`
+  }
   return `${protocol}//${location.host}/ws/clone/${taskId}`
 }
 

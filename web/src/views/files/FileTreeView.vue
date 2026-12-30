@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick } from 'vue'
+import { navigateTree } from '../../utils/workspaceScroll'
 import { NEmpty, NSpin, NInput, NDropdown, NIcon, useMessage } from 'naive-ui'
 import {
   EyeOutline, EyeOffOutline, ChevronUpOutline, RefreshOutline,
@@ -7,7 +8,7 @@ import {
   FolderOutline, FolderOpenOutline,
   PinOutline, CloseOutline, TrashBinOutline, CopyOutline,
 } from '@vicons/ionicons5'
-import { useVirtualList } from '@vueuse/core'
+import { useFixedRows } from '../../composables/useFixedRows'
 import { useProjectStore } from '../../stores/project'
 import { useUIStateStore } from '../../stores/uiState'
 import { useUiDensityStore } from '../../stores/ui-density'
@@ -649,17 +650,9 @@ function isNestChild(path: string): boolean {
 
 // 虚拟滚动
 const densityStore = useUiDensityStore()
-// 行高密度档（P-20261003-322）：@vueuse v14 的 itemHeight 仅接受
-// number | (index)=>number（非响应式，切片重算只由 scroll/size/list 变化触发）。
-// 函数形态让 totalSize/offset 计算期实时读密度 ref（wrapperProps computed 随动，
-// CommandPalette 同款先例）；可见窗口切片的重算由下方 watch 调 containerProps.
-// onScroll()（= 内部 calculateRange）补触发。舒适档 26 = 历史常量，零变化
-const { list, containerProps, wrapperProps, scrollTo } = useVirtualList(displayFiles, {
-  itemHeight: () => densityStore.rowHeightPx,
-  overscan: 10,
-})
-// store 实例上 ref 已解包，watch 须走 getter 形态（直接传值 watch 不成立）
-watch(() => densityStore.rowHeightPx, () => { containerProps.onScroll() })
+const { list, viewport, syncScroll, wrapperProps, scrollTo } =
+  useFixedRows(displayFiles, () => densityStore.rowHeightPx)
+watch(searchQuery, () => scrollTo(0), { flush: 'post' })
 
 // 目录级 git 状态聚合
 const dirStatusMap = computed(() => {
@@ -740,7 +733,7 @@ async function toggleDir(entry: FileEntry) {
       while (endIdx < files.value.length && files.value[endIdx]!.path.split('/').length > dirDepth) {
         endIdx++
       }
-      // 使用数组重新赋值替代 splice，确保 useVirtualList 能检测到变更
+      // 重新赋值，触发嵌套分组与虚拟窗口同步更新。
       files.value = [...files.value.slice(0, idx + 1), ...files.value.slice(endIdx)]
     }
   } else {
@@ -880,18 +873,13 @@ function handleTreeKeydown(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.closest?.('.inline-input-row'))) return
   const totalItems = displayFiles.value.length
+  const next = navigateTree(e, viewport.value, densityStore.rowHeightPx, focusedIndex.value, totalItems)
+  if (next !== undefined) {
+    focusedIndex.value = next
+    return
+  }
 
   switch (e.key) {
-    case 'ArrowDown':
-      e.preventDefault()
-      focusedIndex.value = Math.min(focusedIndex.value + 1, totalItems - 1)
-      scrollTo(focusedIndex.value)
-      break
-    case 'ArrowUp':
-      e.preventDefault()
-      focusedIndex.value = Math.max(focusedIndex.value - 1, 0)
-      scrollTo(focusedIndex.value)
-      break
     case 'ArrowRight': {
       const f = displayFiles.value[focusedIndex.value]
       if (f?.isDir && !expandedDirs.value.has(f.path)) toggleDir(f)
@@ -1319,8 +1307,9 @@ defineExpose({ refreshRoot, expandedDirs, revealFile, startCreateFile: () => sta
       <template v-else>
         <!-- 虚拟滚动容器 -->
         <div
-          v-bind="containerProps"
+          ref="viewport"
           class="virtual-list-container"
+          @scroll.passive="syncScroll"
         >
           <div v-bind="wrapperProps">
             <div

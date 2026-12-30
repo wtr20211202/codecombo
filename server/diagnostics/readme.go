@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -11,6 +12,45 @@ import (
 //
 // 双语（zh + en）是刻意选择：用户多半中文、维护者/issue 读者可能英文；
 // 同一份文本两段并置，避免「包里没说明 → 外发未脱敏数据」的隐性代价。
+
+// diskTimelineDigest 磁盘时序摘要（P-20261223-8 S1a）：宿主时序环（细环 1h）
+// 的峰值与 95 分位一眼面——「日志写盘何时开始变慢 / 磁盘何时开始排队」不用再
+// 逐点扫 host-history.json。无点（进程刚起/非 Linux）如实一行缺席。
+func diskTimelineDigest() string {
+	snap := HostHistorySnapshot()
+	if snap.Status != "ok" || snap.Count == 0 {
+		return "  (disk timeline digest: no host-history points in this process yet — see state/host-history.json)\n\n"
+	}
+	var peakR, peakW, peakUtil, peakPsiIO60, throttleTotal int64
+	latR := make([]int64, 0, snap.Count)
+	latW := make([]int64, 0, snap.Count)
+	for _, p := range snap.Points {
+		if v := int64(p.DiskReadMBps); v > peakR {
+			peakR = v
+		}
+		if v := int64(p.DiskWriteMBps); v > peakW {
+			peakW = v
+		}
+		latR = append(latR, int64(p.DiskReadLatencyMS))
+		latW = append(latW, int64(p.DiskWriteLatencyMS))
+		if v := int64(p.DiskUtilPct); v > peakUtil {
+			peakUtil = v
+		}
+		if v := int64(p.PressureIO60); v > peakPsiIO60 {
+			peakPsiIO60 = v
+		}
+		throttleTotal += p.CgroupThrottledEventsDelta
+	}
+	sort.Slice(latR, func(i, j int) bool { return latR[i] < latR[j] })
+	sort.Slice(latW, func(i, j int) bool { return latW[i] < latW[j] })
+	var b strings.Builder
+	b.WriteString("  disk timeline digest (host-history ring, ~1h): peak read ")
+	b.WriteString(itoa(int(peakR)) + " MB/s, peak write " + itoa(int(peakW)) + " MB/s, util peak " + itoa(int(peakUtil)) + "%,\n")
+	b.WriteString("  p95 read latency " + itoa(int(percentileOf(latR, 0.95))) + " ms/op, p95 write latency " + itoa(int(percentileOf(latW, 0.95))) + " ms/op,\n")
+	b.WriteString("  PSI io avg60 peak " + itoa(int(peakPsiIO60)) + "%, cgroup throttled events " + itoa(int(throttleTotal)))
+	b.WriteString(" (per-point detail: state/host-history.json)\n\n")
+	return b.String()
+}
 
 // renderReadme 生成包内 README.txt
 func renderReadme(opts Options) string {
@@ -28,6 +68,7 @@ func renderReadme(opts Options) string {
 	b.WriteString("                                 (present | truncated | absent | derived | omitted | denied)\n")
 	b.WriteString("  logs-summary.txt               per file: total lines, level counts, top module prefixes, first/last timestamps\n")
 	b.WriteString("  errors.txt                     WARN+ERROR lines verbatim (capped), grouped per file, newest first\n")
+	b.WriteString(diskTimelineDigest())
 	b.WriteString("  platform.txt                   OS/arch/Go, CPU, memory, timezone, data disk, kernel/OS probes\n")
 	b.WriteString("                                 + deep sampling: launchd job / systemd unit props / journal tail /\n")
 	b.WriteString("                                 listening sockets / process tree / machine memory\n")
@@ -52,6 +93,10 @@ func renderReadme(opts Options) string {
 	b.WriteString("                                 Query strings are DROPPED at parse time; routes are templated (:id).\n")
 	b.WriteString("  stalls.txt                     primary source = in-process watchdog (1s ticks, wall vs monotonic clock:\n")
 	b.WriteString("                                 wall >> mono = suspend/host pause, both together = in-process stall).\n")
+	b.WriteString("                                 Each stall carries a classification hint, a first-moment-after-stall\n")
+	b.WriteString("                                 host snapshot (loadavg/PSI/memory/ctx-switches/cgroup throttling/disk\n")
+	b.WriteString("                                 deltas; captured OUTSIDE the watchdog tick with a 500ms budget) and an\n")
+	b.WriteString("                                 overlap summary of slow-ring requests intersecting the stall window.\n")
 	b.WriteString("                                 Log gaps are context only; a gap without a request spanning it is likely-idle.\n")
 	b.WriteString("  dsh-summary.txt                dsh-web.log sampled windows (head 8MiB + tail 16MiB + middle samples);\n")
 	b.WriteString("                                 line counts are ESTIMATED (estimated=true) — magnitude, not accounting.\n")
@@ -61,14 +106,32 @@ func renderReadme(opts Options) string {
 	b.WriteString("  state/goroutine-stalls-NN.txt  pprof aggregated goroutine profiles (only for stalls >=10s, <=1MiB,\n")
 	b.WriteString("                                 at most 3 in memory / one capture per 10 min; generated at export time).\n")
 	b.WriteString("  state/host.json                Linux /proc: mountinfo/diskstats/PSI/status/wchan/io/limits/cgroup.\n")
+	b.WriteString("                                 diskstats columns follow kernel admin-guide/iostats.rst (14 columns:\n")
+	b.WriteString("                                 reads/reads-merged/read-sectors/read-ms/writes/writes-merged/write-sectors/\n")
+	b.WriteString("                                 write-ms/in-flight/io-ticks-ms/weighted-io-ms; kernels >=5.0 may append flush\n")
+	b.WriteString("                                 columns on whole-disk rows — parsed fields are f[3..13] only).\n")
 	b.WriteString("                                 Mount rows are filtered to the data dir + project roots (<=20), never stat'ed.\n")
 	b.WriteString("                                 + process section (ALL platforms, P-20261126-3): CPU%/RSS/handles/threads —\n")
 	b.WriteString("                                 Windows=GetProcessTimes/psapi/toolhelp, Linux=/proc, macOS=ps best-effort.\n")
 	b.WriteString("                                 The basis field states each platform's exact semantics (no cross-platform normalization).\n")
-	b.WriteString("  state/host-history.json        10s x 360 points (1h): loadavg, PSI avg10, disk deltas, in-flight, log-write ms\n")
-	b.WriteString("                                 (Linux) + processCpuPercent/processRssMb on ALL platforms. /proc-only fields that\n")
+	b.WriteString("  state/host-history.json        10s x 360 points (1h): loadavg, PSI avg10/60/300, disk byte deltas +\n")
+	b.WriteString("                                 read/write MBps + read/write latency (avg ms per IO) + util% (all Linux),\n")
+	b.WriteString("                                 cgroup cpu.stat throttling deltas, in-flight, log-write per-interval max/p95\n")
+	b.WriteString("                                 (Linux; slow-sample stream, >=10ms flush batches only) +\n")
+	b.WriteString("                                 processCpuPercent/processRssMb on ALL platforms. /proc-only fields that\n")
 	b.WriteString("                                 a platform lacks are listed in skippedFields. Guest side only — host/hypervisor\n")
-	b.WriteString("                                 pauses still need host logs.\n")
+	b.WriteString("                                 pauses still need host logs. Disk deltas sum PHYSICAL WHOLE DISKS only —\n")
+	b.WriteString("                                 partitions (sda3) and stacked devices (dm-*/md*/bcache*/loop*/zram*/ram*/sr*)\n")
+	b.WriteString("                                 view the same underlying IO and would multiply-count it; multipath disks\n")
+	b.WriteString("                                 presented as dm-* are therefore excluded (may read 0 — undercount preferred).\n")
+	b.WriteString("                                 MBps uses the NOMINAL 10s interval — right after a host pause the real\n")
+	b.WriteString("                                 gap is longer and that point's throughput reads LOW (undercount preferred).\n")
+	b.WriteString("  state/process-top.json         deep-only (P-20261223-8 S3): top processes inside THIS process's cgroup\n")
+	b.WriteString("                                 by IO-byte delta / CPU% / RSS over a ~2s two-sample window, with tmux\n")
+	b.WriteString("                                 terminal-session names where a pane root can be matched. comm only —\n")
+	b.WriteString("                                 command lines are NEVER read; io reads denied by yama are counted in\n")
+	b.WriteString("                                 `denied`, not retried and not escalated. shallow/CLI/non-Linux: skipped.\n")
+	b.WriteString("                                 This answers \"WHO was reading/writing the disk\" without inference.\n")
 	b.WriteString("  state/goruntime.json           Go runtime snapshot (MemStats / GC pause quantiles / goroutines / OS threads)\n")
 	b.WriteString("                                 + trend ring 60s x 120 points (2h): heap/goroutine/pause-INCREMENTS — locate\n")
 	b.WriteString("                                 leaks, GC storms, goroutine pile-ups; cross-check stalls.json timestamps.\n")
@@ -80,6 +143,24 @@ func renderReadme(opts Options) string {
 	b.WriteString("                                 count/status but NOT totalMs/maxMs (a WS duration is the connection lifetime).\n")
 	b.WriteString("                                 *api-other*/*static* = the unmatched-route tracks (requests.json writes the\n")
 	b.WriteString("                                 single sentinel \"unmatched\" for the same requests). No path/query ever.\n")
+	b.WriteString("  state/access-summary.json      access-log percentiles per route template over the PACKED LOG DAYS\n")
+	b.WriteString("                                 (cross-restart counterpart of routes.json, P-20261223-8 S6): p50/p95/p99\n")
+	b.WriteString("                                 (reservoir-sampled estimate, sampleCount states the basis), max/avg exact;\n")
+	b.WriteString("                                 >=8s request list; freezeEvents = fast routes (median <5ms) going >=5s in\n")
+	b.WriteString("                                 batches within one 1-minute window; WS connection jitter (connections,\n")
+	b.WriteString("                                 short-lived <60s ratio, peak minute); diagnostics-export 409/429 counts +\n")
+	b.WriteString("                                 slowest export. Division of labor: routes.json = in-process 24h hot spots;\n")
+	b.WriteString("                                 this file = multi-day quantiles + freeze detection + WS jitter.\n")
+	b.WriteString("  state/ws-attach.json           terminal WS scrollback replay timings per attach/reconnect (bytes/\n")
+	b.WriteString("                                 frames/duration, single-frame AND chunked paths, failures marked) —\n")
+	b.WriteString("                                 \"how long until history is visible after reconnect\" finally has a number.\n")
+	b.WriteString("                                 No session ids, no output bytes. size==0 (nothing to replay) is not recorded.\n")
+	b.WriteString("  state/store-write.json         filestore write latency per kind (atomicWrite: tmp write + fsync +\n")
+	b.WriteString("                                 rename): writes/errors/total/max/avg per kind, >=100ms slow samples\n")
+	b.WriteString("                                 (100-ring), relaxed kinds (uistate/uisnap, fsync skipped) flagged — do\n")
+	b.WriteString("                                 NOT compare latency across durable/relaxed kinds. auditIndex section =\n")
+	b.WriteString("                                 audit repository index build stats (builds/failures/last duration/last\n")
+	b.WriteString("                                 entry count) — a recent rebuild explains a slow first audit list/count.\n")
 	b.WriteString("  profiles/{heap,goroutine,block,mutex}  deep-only pprof profiles (standard gzip protobuf; offline:\n")
 	b.WriteString("                                 `go tool pprof <binary> profiles/heap`). Binary profiles are written WHOLE\n")
 	b.WriteString("                                 or dropped WHOLE (marked skipped(oversized)) — never truncated, truncation\n")
@@ -125,13 +206,17 @@ func renderReadme(opts Options) string {
 	b.WriteString("  auto/latest-snapshot.json        CONDITIONAL: the latest automatic snapshot (P-20261127-6) — periodic\n")
 	b.WriteString("                                 persistence of the in-process evidence (goruntime trend / route hot spots /\n")
 	b.WriteString("                                 slow-request ring / host-history ring / stall records + goroutine stacks /\n")
-	b.WriteString("                                 shallow heap+goroutine debug=1 text profiles). The web UI and the offline\n")
-	b.WriteString("                                 CLI attach it by default; export param autoSnapshot=0 opts out. On disk it\n")
-	b.WriteString("                                 lives at $DATA_DIR/diagnostics/auto/snap-<ts>.json (3-file ring + 10MB\n")
-	b.WriteString("                                 cap) with stall-time dumps dump-<ts>.txt; content was masked at CAPTURE\n")
-	b.WriteString("                                 time, so exporting with mask=0 does not un-mask this file. status=absent\n")
-	b.WriteString("                                 means no snapshot existed yet (fresh install / feature just enabled /\n")
-	b.WriteString("                                 corrupt newest file / over the 8MiB attach cap) — the reason says which.\n")
+	b.WriteString("                                 shallow heap+goroutine debug=1 text profiles / compact 24h coarse host-history\n")
+	b.WriteString("                                 segment, P-20261223-8 S7). The web UI and the offline CLI attach it by\n")
+	b.WriteString("                                 default; export param autoSnapshot=0 opts out. On disk it lives at\n")
+	b.WriteString("                                 $DATA_DIR/diagnostics/auto/snap-<ts>.json (3-file ring + 10MB cap) with\n")
+	b.WriteString("                                 stall-time dumps dump-<ts>.txt; a graceful shutdown ALSO writes a final\n")
+	b.WriteString("                                 snapshot (trigger=shutdown, freshness gate exempted — explicit intent), so\n")
+	b.WriteString("                                 pre-restart evidence no longer has to be inferred from access logs alone.\n")
+	b.WriteString("                                 Content was masked at CAPTURE time, so exporting with mask=0 does not\n")
+	b.WriteString("                                 un-mask this file. status=absent means no snapshot existed yet (fresh\n")
+	b.WriteString("                                 install / feature just enabled / corrupt newest file / over the 8MiB attach\n")
+	b.WriteString("                                 cap) — the reason says which.\n")
 	b.WriteString("  （自动快照附带 P-20261127-6：内存态证据的周期落盘存档——崩溃/重启后最近一份常常是唯一\n")
 	b.WriteString("  幸存的「挂前窗口」；停顿期间不写盘，恢复后自动补采〔1h 限流〕；快照采集时刻已脱敏，\n")
 	b.WriteString("  mask=0 导出不会还原它。盘上另有 stall 时刻的 dump-<ts>.txt goroutine 栈。）\n\n")

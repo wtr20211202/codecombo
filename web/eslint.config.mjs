@@ -5,7 +5,9 @@ import importX from 'eslint-plugin-import-x'
 import globals from 'globals'
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**', '**/__tests__/**', 'e2e/**'] },
+  // .sc-tmp/**：会话级诊断草稿（Playwright 无头脚本/截图，git-ignored）——
+  // 非产品代码不进门禁（P-20261213-1 续：no-empty 曾让 3 份诊断脚本红 lint 全量）
+  { ignores: ['dist/**', 'node_modules/**', '**/__tests__/**', 'e2e/**', '.sc-tmp/**'] },
   // 完整浏览器全局集（DOM 事件类型 PointerEvent/KeyboardEvent/File 等），
   // 替代手工罗列——手工清单必然缺项，新增 DOM 类型即触发 no-undef 误报
   { languageOptions: { globals: { ...globals.browser } } },

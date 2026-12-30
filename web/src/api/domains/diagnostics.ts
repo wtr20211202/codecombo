@@ -90,6 +90,67 @@ export interface DiagnosticsExportParams {
   autoSnapshot?: boolean
 }
 
+/** 最近一次已完结导出的结局（状态端点 lastRun 字段）：只有计数与时间；errMsg
+ *  已在服务端经 Redactor 脱敏 + 截断（无路径无令牌），只作失败类别下的次要
+ *  详情行，绝不直出 toast（健壮性红线——失败提示按 errCode 走 i18n） */
+export interface DiagnosticsExportLastRun {
+  startedAt: string
+  durationMs: number
+  bytes: number
+  entries: number
+  /** plan_failed | write_failed | client_aborted；成功为空 */
+  errCode?: string
+  errMsg?: string
+}
+
+/** 导出状态快照（GET /api/system/diagnostics/export/status，P-20261223-2 S3）：
+ *  只有计数与时间——运行态/冷却/上次结局，前端排队等待与成败如实提示的数据源 */
+export interface DiagnosticsExportStatus {
+  running: boolean
+  /** 运行中才有（acquire 时刻）；空闲省略 */
+  startedAt?: string
+  /** 运行中 = 已进行毫秒；空闲 0 */
+  elapsedMs: number
+  /** 闸门空闲时的冷却余量（运行中是 409-busy 不走冷却）；无冷却 0 */
+  cooldownRemainingMs: number
+  /** 最近一次已完结导出的结局；尚无完结记录（进程启动后没跑过）缺席 */
+  lastRun?: DiagnosticsExportLastRun
+}
+
+/**
+ * 导出状态只读面（P-20261223-2 S4）：前端导出流程先查此端点排队（running/冷却
+ * 等待），触发直链后轮询 lastRun 如实提示成败。旧后端无此端点（404）→ 支持判定
+ * 按实例基址分桶缓存（本机 /api 与远程 /proxy/<id>/api 是不同后端，版本可各自
+ * 不同），SPA 会话内每实例至多探一次、不每次导出多一跳；非 404 失败（网络抖动
+ * 等）不缓存——下次导出再探。返回 null = 状态面不可用，调用方降级现状
+ * （直链 + 「已开始下载」，成败只在浏览器下载条）。
+ * 404 探测走 silentStatuses（P-20261205-1）：不弹 toast/不刷 console，错误中心
+ * 照常入账（整请求 silent 会把条目标 silent、诊断导出滤除——预期 404 不是静默故障）
+ */
+const exportStatusSupportByBase = new Map<string, boolean>()
+
+export function resetDiagnosticsExportStatusSupport(): void {
+  exportStatusSupportByBase.clear()
+}
+
+export async function fetchDiagnosticsExportStatus(): Promise<DiagnosticsExportStatus | null> {
+  const base = instanceApiBase()
+  if (exportStatusSupportByBase.get(base) === false) return null
+  try {
+    const res = await api.get<{ data: DiagnosticsExportStatus }>(
+      '/system/diagnostics/export/status',
+      { silentStatuses: [404] },
+    ) as unknown as { data?: DiagnosticsExportStatus }
+    exportStatusSupportByBase.set(base, true)
+    return res.data ?? null
+  } catch (e) {
+    if ((e as { status?: number } | null)?.status === 404) {
+      exportStatusSupportByBase.set(base, false)
+    }
+    return null
+  }
+}
+
 /** 自动快照存档条目（服务端 snap-<ts>.json 的投影） */
 export interface AutoSnapshotEntry {
   file: string

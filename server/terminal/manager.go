@@ -1068,6 +1068,21 @@ func (s *Session) SnapshotReader(maxLines int) *ScrollbackReader {
 	return scrollback.SnapshotReader(maxLines)
 }
 
+// StreamOffset native 环形缓冲在位时返回当前写入偏移（P-20261216-2 订阅重播种
+// 的偏移对齐判据）；tmux/无环返回 (0,false)——无偏移可对齐，消费方退化为接受
+// 取数窗口。readLoop 单写者语义下，onOutput 回调内（写者正阻塞在派发上）读取，
+// 返回值即当前块的终点偏移。锁序循 SnapshotReader：s.mu 内只取引用，环锁在
+// Session 锁外
+func (s *Session) StreamOffset() (uint64, bool) {
+	s.mu.Lock()
+	scrollback := s.scrollback
+	s.mu.Unlock()
+	if scrollback == nil {
+		return 0, false
+	}
+	return scrollback.Written(), true
+}
+
 // EarliestAvailableAt 现存缓冲最早字节的写入时刻估计（P-20261005-233 断档检测）：
 // 前端/agent 与「断开前最后收到的输出时刻」比对——本时刻晚于它（=断开前最后
 // 输出早于现存缓冲起点）即断线窗口内环形缓冲发生过淘汰，重放起点与已见内容

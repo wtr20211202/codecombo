@@ -6,6 +6,7 @@ import (
 	"codecombo/server/model"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -89,12 +90,34 @@ func GetLog(c *gin.Context) {
 	}
 
 	skip, _ := strconv.Atoi(c.DefaultQuery("skip", "0"))
-	author := c.Query("author")
 	since := c.Query("since")
 	until := c.Query("until")
 
-	commits, err := git.GetLog(p.Path, branch, limit, skip, author, since, until)
+	commits, err := git.GetLog(p.Path, branch, limit, skip, authorFilters(c), since, until)
 	respondCommits(c, p.Path, commits, err, "Log operation failed")
+}
+
+// authorFilters 作者过滤参数归一（P-20261208-1）：author 升级为可重复查询参数
+// （QueryArray）= 多作者 OR 并集，单值传参向后兼容。trim 剔空串保序去重——
+// `--author=` 空模式在 git 中匹配全部提交，OR 语义下等价放行全量，自由输入
+// 兜底（n-select tag）可能带入空串/空白串，必须剔除防「多选了一个作者却失
+// 效为全量」；重复值剔重减 --author 参数面
+func authorFilters(c *gin.Context) []string {
+	raw := c.QueryArray("author")
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, a := range raw {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if _, dup := seen[a]; dup {
+			continue
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	return out
 }
 
 // respondCommits 提交历史类端点（GetLog/SearchLog/GetFileLog/GetDirectoryLog）

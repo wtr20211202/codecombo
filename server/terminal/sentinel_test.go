@@ -23,13 +23,14 @@ var sentinelInvalidate func()
 func stubSentinelRules(t *testing.T, rules func() []store.SentinelRule) {
 	t.Helper()
 	version := int64(100)
-	prevVersion, prevLoad := sentinelVersionFn, sentinelLoadFn
-	sentinelVersionFn = func() int64 { return version }
-	sentinelLoadFn = func() []store.SentinelRule { return rules() }
+	prevVersion, prevLoad := swapSentinelSupply(
+		func() int64 { return version },
+		func() []store.SentinelRule { return rules() },
+	)
 	sentinelInvalidate = func() { version++ }
 	resetSentinelRulesCache()
 	t.Cleanup(func() {
-		sentinelVersionFn, sentinelLoadFn = prevVersion, prevLoad
+		swapSentinelSupply(prevVersion, prevLoad)
 		sentinelInvalidate = nil
 		resetSentinelRulesCache()
 	})

@@ -227,6 +227,14 @@ export const useInstanceStore = defineStore('instance', () => {
   // in-flight 去重与 fetchInstances 对称，避免探测 fan-out 叠加）
   let _lastProbeAt = 0
   let _probeReq: Promise<void> | null = null
+  // pending 收尾复查（P-20261223-5 S4）：批量探测已限时返回（服务端最多等 3s），
+  // 带 pending 的结果表示本轮还有实例没探完——5s 后再查一次（服务端带 pending
+  // 的短窗缓存 5s 恰过期，能拿到收尾后的新值），至多 3 次；沿用 _probeReq 在途
+  // 去重，复查与并发触发共享同一次网络往返。旧服务端不携带 pending 字段，
+  // some() 恒 false，复查链路自然不启用
+  const PENDING_RETRY_DELAY_MS = 5000
+  const PENDING_RETRY_MAX = 3
+  let _pendingRetries = 0
 
   function checkAllInstances(force = false): Promise<void> {
     if (!force && Date.now() - _lastProbeAt < PROBE_TTL_MS) return Promise.resolve()
@@ -235,7 +243,7 @@ export const useInstanceStore = defineStore('instance', () => {
       try {
         // 后台批量健康探测：失败仅写 Console，不打扰用户
         const res = await instanceApi.checkBatch({ silent: true })
-        const results: Array<{ id: string; status: string; version?: string }> = res.data || []
+        const results: Array<{ id: string; status: string; version?: string; pending?: boolean }> = res.data || []
         // 将数组转为 Map 以便快速查找
         const statusMap = new Map(results.map(r => [r.id, r]))
         for (const inst of instances.value) {
@@ -244,6 +252,15 @@ export const useInstanceStore = defineStore('instance', () => {
             inst.status = (info?.status || 'unknown') as Instance['status']
             inst.version = info?.version || ''
           }
+        }
+        // 收尾复查：本轮还有未探完的实例（服务端带 pending）→ 延时再查，至多
+        // 3 次——10s 级慢轮在 3 次内收尾；仍没收尾就接受上次已知状态，下一次
+        // 常规探测/用户刷新再补（「快但略旧」换「准但卡 10 秒」的既定取舍）
+        if (results.some(r => r.pending) && _pendingRetries < PENDING_RETRY_MAX) {
+          _pendingRetries++
+          setTimeout(() => { void checkAllInstances(true) }, PENDING_RETRY_DELAY_MS)
+        } else {
+          _pendingRetries = 0
         }
       } catch { /* silent */ }
       finally {

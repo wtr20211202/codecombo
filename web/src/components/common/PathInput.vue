@@ -10,6 +10,7 @@ const props = withDefaults(
     placeholder?: string
     size?: 'tiny' | 'small' | 'medium' | 'large'
     browseLabel?: string
+    inputLabel?: string
     disabled?: boolean
   }>(),
   {
@@ -63,6 +64,7 @@ const browseSubDirs = computed(() => browseDirs.value.filter(d => d.name !== '..
 // 输入框 Enter：联想下拉未消费时（未选中联想项）上抛 enter——宿主可接
 // 提交动作（如添加项目弹窗 Enter 直达）；Shift/修饰键组合不上抛
 function onInputKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
   handleInputKeydown(e)
   if (e.defaultPrevented) return
   if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return
@@ -91,6 +93,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', handleClickOutsi
       <div class="path-input-wrapper">
         <n-input
           v-model:value="inner"
+          :input-props="{ 'aria-label': inputLabel || placeholder }"
           :placeholder="placeholder"
           :size="size"
           :disabled="disabled"

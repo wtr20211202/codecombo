@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // 编辑器无打开文件时的欢迎页：Logo + 起步动作 + 最近文件 + 快捷键
 import { computed } from 'vue'
-import { NIcon, NEmpty } from 'naive-ui'
+import { useProjectStore } from '../../stores/project'
+import { keycapParts, useKeymapStore, type KeymapAction } from '../../stores/keymap'
+import { NIcon } from 'naive-ui'
 import {
   AddOutline, SearchOutline, FolderOpenOutline,
   DocumentTextOutline, TimeOutline, CodeSlashOutline,
@@ -20,24 +22,29 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const projectStore = useProjectStore()
+const keymap = useKeymapStore()
+const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '') ? '⌘' : 'Ctrl'
+function keysFor(action: KeymapAction) {
+  return keycapParts(keymap.combos[action]).map(key => key === 'Ctrl' ? mod : key)
+}
 
 // 最近文件记录/过滤逻辑在 useRecentFiles（模块级单例，记录不依赖本面板挂载）
 const { currentProjectRecents } = useRecentFiles()
 
 const startActions = computed(() => [
   { id: 'new', icon: AddOutline, label: t('commandPalette.cmdNewFile'), accent: true },
-  { id: 'palette', icon: SearchOutline, label: t('commandPalette.title') },
+  { id: 'palette', icon: SearchOutline, keys: keysFor('commandPalette'), label: t('commandPalette.title') },
   { id: 'project', icon: FolderOpenOutline, label: t('home.addProject') },
-  { id: 'settings', icon: SettingsOutline, label: t('layout.settings') },
+  { id: 'settings', icon: SettingsOutline, keys: keysFor('openSettings'), label: t('layout.settings') },
 ])
 
 const shortcuts = computed(() => [
-  { keys: ['Ctrl', 'K'], label: t('commandPalette.title') },
-  { keys: ['Ctrl', 'Shift', 'P'], label: t('commandPalette.commandsMode') },
-  { keys: ['Ctrl', 'P'], label: t('quickOpen.placeholder') },
-  { keys: ['Ctrl', '1-9'], label: t('shortcuts.railPanels') },
-  { keys: ['Ctrl', ','], label: t('shortcuts.openSettings') },
-  { keys: ['Ctrl', 'S'], label: t('layout.save') },
+  { keys: keysFor('quickOpen'), label: t('shortcuts.quickOpen') },
+  { keys: keysFor('commandMode'), label: t('commandPalette.commandsMode') },
+  { keys: keysFor('toggleSidebar'), label: t('shortcuts.toggleSidebar') },
+  { keys: [mod, '1-9'], label: t('shortcuts.railPanels') },
+  { keys: [mod, 'S'], label: t('layout.save') },
   { keys: ['Alt', '↑/↓'], label: t('layout.diffNav') },
 ])
 
@@ -51,17 +58,21 @@ function handleAction(id: string) {
 
 <template>
   <div class="welcome-root">
-    <!-- 顶部品牌区 -->
     <div class="welcome-brand">
-      <AppLogo
-        :size="56"
-        :animated="true"
-      />
-      <div class="welcome-title">
-        Codecombo
-      </div>
-      <div class="welcome-subtitle">
-        {{ t('home.subtitle') }}
+      <AppLogo :size="48" />
+      <div class="welcome-project">
+        <h1
+          class="welcome-title"
+          :title="projectStore.currentProject?.name"
+        >
+          {{ projectStore.currentProject?.name || 'Codecombo' }}
+        </h1>
+        <div
+          class="welcome-subtitle"
+          :title="projectStore.currentProject?.path"
+        >
+          {{ projectStore.currentProject?.path || t('home.subtitle') }}
+        </div>
       </div>
     </div>
 
@@ -89,6 +100,10 @@ function handleAction(id: string) {
               <component :is="action.icon" />
             </n-icon>
             <span class="action-label">{{ action.label }}</span>
+            <kbd
+              v-if="action.keys"
+              aria-hidden="true"
+            >{{ action.keys.join(' ') }}</kbd>
           </button>
         </div>
       </div>
@@ -105,10 +120,16 @@ function handleAction(id: string) {
           v-if="currentProjectRecents.length === 0"
           class="card-empty"
         >
-          <n-empty
-            size="small"
-            :description="t('layout.welcomeNoRecent')"
-          />
+          <n-icon size="26">
+            <DocumentTextOutline />
+          </n-icon>
+          <span>{{ t('layout.welcomeNoRecent') }}</span>
+          <button
+            class="find-file"
+            @click="emit('open-command-palette')"
+          >
+            {{ t('shortcuts.quickOpen') }}
+          </button>
         </div>
         <div
           v-else
@@ -118,6 +139,7 @@ function handleAction(id: string) {
             v-for="rec in currentProjectRecents"
             :key="rec.path"
             class="recent-item"
+            :title="rec.path"
             @click="emit('open-file', rec.path)"
           >
             <n-icon
@@ -161,241 +183,159 @@ function handleAction(id: string) {
 </template>
 
 <style scoped>
+/* 按实际编辑区宽度换列。高度不足时自动外边距归零，首项始终能滚到。 */
 .welcome-root {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 32px;
   overflow-y: auto;
+  container-type: inline-size;
+  padding: clamp(var(--space-3), 4%, 48px);
+  gap: 24px;
 }
-
-/* 品牌区 */
+.welcome-root > * {
+  flex: none;
+  width: min(100%, 760px);
+}
 .welcome-brand {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 32px;
-  animation: welcome-fade-in 0.6s ease;
+  gap: var(--space-3);
+  margin-top: auto;
 }
-
+.welcome-brand svg { flex: none; }
+.welcome-project { min-width: 0; }
+.welcome-title, .welcome-subtitle, .recent-name, .recent-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .welcome-title {
-  font-size: 22px;
-  font-weight: 600;
+  font: var(--fw-semibold) 24px/1.4 var(--font-display);
+  letter-spacing: -0.4px;
   color: var(--text-primary);
-  font-family: var(--font-display);
-  letter-spacing: -0.3px;
-  margin-top: 6px;
 }
-
-.welcome-subtitle {
-  font-size: 12px;
+.welcome-subtitle, .recent-path {
+  margin-top: 2px;
+  font: 12px/1.5 var(--font-mono);
   color: var(--text-muted);
 }
-
-/* 卡片网格 */
 .welcome-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(260px, 1fr));
-  gap: 16px;
-  width: 100%;
-  max-width: 720px;
-  margin-bottom: 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
 }
-
 .welcome-card {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: 10px;
-  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: 200px;
+  min-width: 0;
+  gap: var(--space-3);
 }
-
 .card-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
-}
-
-/* 起步动作 */
-.action-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.action-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-default);
-  border-radius: 7px;
-  background: var(--bg-surface);
+  gap: var(--space-2);
   color: var(--text-body);
-  cursor: pointer;
-  transition: all var(--motion-base);
-  text-align: left;
-  font-family: var(--font-ui);
+  font: var(--fw-semibold) 14px/1.5 var(--font-ui);
 }
-
-.action-item:hover {
-  border-color: var(--brand-accent);
-  background: var(--brand-accent-soft);
-  transform: translateX(2px);
-}
-
-.action-item.accent {
-  border-color: var(--brand-accent);
-  background: var(--brand-accent-soft);
-  color: var(--brand-accent);
-}
-
-.action-item.accent .action-icon {
-  color: var(--brand-accent);
-}
-
-.action-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.action-item:hover .action-icon {
-  color: var(--brand-accent);
-}
-
-.action-label {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-/* 最近文件 */
-.recent-list {
+.card-header .n-icon { color: var(--brand-accent); }
+.action-grid, .recent-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  overflow-y: auto;
-  max-height: 180px;
+  gap: var(--space-1);
 }
-
-.recent-item {
+.action-item, .recent-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: none;
+  gap: var(--space-2);
+  border: 1px solid transparent;
   background: transparent;
-  border-radius: 6px;
-  cursor: pointer;
+  color: var(--text-body);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  font: var(--fw-medium) 13px/1.5 var(--font-ui);
   text-align: left;
-  transition: background var(--motion-fast);
-  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
 }
-
-.recent-item:hover {
-  background: var(--bg-hover);
+.action-item {
+  min-height: 44px;
+  flex-wrap: wrap;
+  background: var(--bg-panel);
 }
-
-.recent-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.recent-item:hover .recent-icon {
+.action-label { margin-right: auto; }
+.action-item.accent {
+  background: var(--brand-accent-soft);
   color: var(--brand-accent);
 }
-
-.recent-main {
-  flex: 1;
-  min-width: 0;
+.action-item:is(:hover, :focus-visible), .recent-item:is(:hover, :focus-visible) {
+  color: var(--brand-accent);
+  background: var(--brand-accent-soft);
+  border-color: var(--brand-accent);
 }
-
-.recent-name {
-  font-size: 13px;
-  color: var(--text-primary);
-  font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.recent-icon { color: var(--text-muted); }
+.recent-main { min-width: 0; }
+.recent-list {
+  overflow-y: auto;
+  max-height: 192px;
+  padding: 2px;
 }
-
-.recent-path {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
-}
-
 .card-empty {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   flex: 1;
+  gap: var(--space-2);
+  min-height: 142px;
+  padding: var(--space-3);
+  background: var(--bg-panel);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
 }
-
-/* 快捷键 */
+.find-file {
+  color: var(--brand-accent);
+  background: transparent;
+  font: inherit;
+  border: none;
+  cursor: pointer;
+  min-height: var(--hit-target-min);
+}
+.find-file:hover { text-decoration: underline; }
 .welcome-shortcuts {
-  display: flex;
-  gap: 24px;
-  flex-wrap: wrap;
-  justify-content: center;
-  width: 100%;
-  max-width: 720px;
-  padding: 14px 16px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-default);
-  border-radius: 10px;
+  margin-bottom: auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) 24px;
+  border-top: 1px solid var(--border-default);
+  padding-top: 20px;
 }
-
 .shortcut-item {
   display: flex;
+  flex-direction: row-reverse;
+  flex-wrap: wrap-reverse;
   align-items: center;
-  gap: 8px;
-}
-
-.shortcut-keys {
-  display: flex;
-  gap: 3px;
-}
-
-.shortcut-keys kbd {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 2px 6px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: 4px;
+  justify-content: space-between;
+  gap: var(--space-1);
   color: var(--text-secondary);
-  font-weight: 500;
+  font-size: 12px;
 }
-
-.shortcut-label {
-  font-size: 11px;
-  color: var(--text-muted);
+.shortcut-keys { display: flex; gap: 3px; }
+kbd {
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 1px 5px;
+  font: var(--fw-medium) 11px/1.6 var(--font-mono);
 }
-
-@keyframes welcome-fade-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-/* 响应式 */
-@media (max-width: 720px) {
-  .welcome-grid {
-    grid-template-columns: 1fr;
-  }
+@container (max-width: 580px) {
+  .welcome-grid, .welcome-shortcuts { grid-template-columns: minmax(0, 1fr); }
+  .welcome-grid { gap: var(--space-4); }
+  .welcome-title { font-size: 20px; }
 }
 </style>

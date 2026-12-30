@@ -292,6 +292,8 @@ export function createNotesEngine() {
    *  文案如实表达「没有带该标签的笔记」） */
   function synthesizePlaceholderIfEmpty(): void {
     if (notes.value.length > 0) return
+    // 占位篇不带 untitledSeq：非服务端实体（default-upsert 落真身路径非分配触发点，
+    // P-20261210-1 评审④——补号靠下次分配事件惰性回填）
     const ph: MultiNoteMeta = { id: DEFAULT_NOTE_ID, title: '', updatedAt: new Date().toISOString(), size: 0 }
     notes.value = [ph]
     placeholderIds.add(ph.id)
@@ -464,7 +466,7 @@ export function createNotesEngine() {
    *  content（请求正文才是「基准时刻服务端应有的正文」，且不依赖响应形态）；成功
    *  收口是唯一入口，基准与祖先正文在此成对推进（setBase） */
   function applySaved(
-    n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[] },
+    n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[]; untitledSeq?: number },
     tagsSynced: boolean,
     sentContent: string,
   ): void {
@@ -500,6 +502,10 @@ export function createNotesEngine() {
       meta.title = n.title
       meta.updatedAt = n.updatedAt
       if (typeof n.size === 'number') meta.size = n.size
+      // 清单 untitledSeq 同步（P-20261210-1）：保存响应是服务端权威——命名释放
+      // 即摘号、清空标题重分配即换号，不同步会停在陈旧号；空→空保存不动号（幂等）
+      if (n.untitledSeq) meta.untitledSeq = n.untitledSeq
+      else delete meta.untitledSeq
       // 清单 meta.tags 同步（S3 侧栏徽记数据源）：本请求携 tags 时响应真值即
       // 服务端权威——只更新清单面，不动编辑面 tags（applySaved 开头已同步）。
       // 不携 tags 的保存（纯内容/重命名）清单标签不动（nil 保全同口径）
@@ -696,8 +702,11 @@ export function createNotesEngine() {
     return reloadNoteExternal(noteId)
   }
 
-  function toMeta(n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[] }): MultiNoteMeta {
-    return { id: n.id, title: n.title, updatedAt: n.updatedAt, size: n.size ?? 0, ...(n.tags?.length ? { tags: n.tags } : {}) }
+  /** 全量形态 → 清单元数据（字段白名单直译，绝不内联 content）。untitledSeq
+   *  同步贯通（P-20261210-1：>0 才带——0/缺省同态省字段，与服务端 omitempty 对齐） */
+  function toMeta(n: { id: string; title: string; updatedAt: string; size?: number; tags?: string[]; untitledSeq?: number }): MultiNoteMeta {
+    return { id: n.id, title: n.title, updatedAt: n.updatedAt, size: n.size ?? 0,
+      ...(n.tags?.length ? { tags: n.tags } : {}), ...(n.untitledSeq ? { untitledSeq: n.untitledSeq } : {}) }
   }
 
   /** 递增 per-note 在途令牌（冲突裁决动作共用）：409 挂起期间 editTags 会排出

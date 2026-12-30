@@ -79,20 +79,33 @@ func parsePressure(text string) PressureSample {
 	return ps
 }
 
-// readDiskStats /proc/diskstats（字段 4..14：读完成/读扇区/写完成/写扇区/
-// 在途 IO/IO 毫秒/加权 IO 毫秒；只保留有实际 IO 的设备，最多 40 条）
+// readDiskStats /proc/diskstats（只保留有实际 IO 的设备，最多 40 条）
 func readDiskStats() []DiskStatSample {
 	text, err := readFileBounded("/proc/diskstats")
 	if err != nil {
 		return nil
 	}
+	return parseDiskStats(text)
+}
+
+// parseDiskStats 解析 /proc/diskstats 文本（P-20261223-6 S1：行来源可注入）。
+// 每行 14 列语义（major minor name + 11 项，见内核文档 admin-guide/iostats.rst）：
+//
+//	f[3] 读完成  f[4] 读合并  f[5] 读扇区  f[6] 读耗时ms
+//	f[7] 写完成  f[8] 写合并  f[9] 写扇区  f[10] 写耗时ms
+//	f[11] 在途IO  f[12] IO耗时ms  f[13] 加权IO耗时ms
+//
+// 只取 f[3..13]；len(f)<14 守卫保留。内核 ≥5.0 的整盘行可能带第 15/16 列
+// （flush 请求数/flush 耗时，分区行仍 14 列）——那是合法扩展不是错位，解析
+// 忽略之，后续不要把 flush 列当成缺列去「补齐」。
+func parseDiskStats(text string) []DiskStatSample {
 	var out []DiskStatSample
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 14 {
 			continue
 		}
-		vals := make([]int64, 0, 14)
+		vals := make([]int64, 0, 11)
 		ok := true
 		for i := 3; i < 14; i++ {
 			v, err := strconv.ParseInt(f[i], 10, 64)
@@ -105,15 +118,18 @@ func readDiskStats() []DiskStatSample {
 		if !ok {
 			continue
 		}
-		// vals 下标：0 reads, 1 readSectors, 2 readMs, 3 writes, 4 writeSectors,
-		// 5 writeMs, 6 inFlight, 7 ioMs, 8 weightedIoMs
-		if vals[0] == 0 && vals[3] == 0 {
+		// vals 下标即 f[3..13]：0 reads, 1 readsMerged, 2 readSectors, 3 readMs,
+		// 4 writes, 5 writesMerged, 6 writeSectors, 7 writeMs, 8 inFlight,
+		// 9 ioTicksMs, 10 weightedIoMs
+		// 零过滤按「读完成/写完成」双零——没有任何 IO 的设备行（ram/loop 空转）
+		// 不进诊断包
+		if vals[0] == 0 && vals[4] == 0 {
 			continue
 		}
 		out = append(out, DiskStatSample{
-			Device: f[2], Reads: vals[0], ReadSectors: vals[1],
-			Writes: vals[3], WriteSectors: vals[4],
-			InFlight: vals[6], IOTicksMS: vals[7], IOTimeMS: vals[8],
+			Device: f[2], Reads: vals[0], ReadSectors: vals[2], ReadMs: vals[3],
+			Writes: vals[4], WriteSectors: vals[6], WriteMs: vals[7],
+			InFlight: vals[8], IOTicksMS: vals[9], IOTimeMS: vals[10],
 		})
 		if len(out) >= 40 {
 			break

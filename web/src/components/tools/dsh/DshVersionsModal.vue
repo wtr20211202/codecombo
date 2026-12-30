@@ -58,7 +58,7 @@ const {
         size="tiny"
         quaternary
         :loading="verLoading"
-        @click="checkVersions"
+        @click="checkVersions(true)"
       >
         {{ t('dshConsole.recheck') }}
       </n-button>

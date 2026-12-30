@@ -41,6 +41,8 @@ const emit = defineEmits<{
   showGit: []
   showChanges: []
   showProblems: []
+  /** 占位徽标点击（P-20261208-2）：buildInfo 缺席态触发宿主立即重试拉取 */
+  retryVersion: []
 }>()
 
 // 问题面板计数徽标（P-20261003-297）：与底部问题面板同源（useEditorProblems
@@ -106,7 +108,12 @@ onMounted(() => { void refreshFallback() })
         <NIcon size="12">
           <GitBranchOutline />
         </NIcon>
-        {{ projectStore.currentProject?.currentBranch || t('layout.noBranch') }}
+        <span
+          class="statusbar-branch-label"
+          :title="projectStore.currentProject?.currentBranch"
+        >
+          {{ projectStore.currentProject?.currentBranch || t('layout.noBranch') }}
+        </span>
       </button>
       <button
         v-if="(ahead ?? 0) > 0 || (behind ?? 0) > 0"
@@ -199,9 +206,16 @@ onMounted(() => { void refreshFallback() })
         </NIcon>
         <span class="remote-text">{{ remoteDisplay }}</span>
       </button>
-      <span
+      <!-- 版本徽标（P-20261208-2）二态：有值=真版本号（点击开弹窗）；缺席=灰色
+           v… 占位不再整体隐没（挂载期静默拉取失败的自愈期可感知 + 手动恢复出口）。
+           占位点击不置位 showVersionModal（评审必改①防幽灵弹窗）：HomeVersionModal
+           v-if="show && buildInfo" 双条件会吃掉点击且 show 残留 true，后台重试
+           成功时弹窗毫无征兆突弹——改为 emit 让宿主触发一次立即重试 -->
+      <button
         v-if="version"
+        type="button"
         class="statusbar-item statusbar-version"
+        data-testid="statusbar-version"
         :class="{ 'has-update': hasUpdateTip }"
         @click="showVersionModal = true"
       >
@@ -211,7 +225,17 @@ onMounted(() => { void refreshFallback() })
           class="update-dot"
           :title="t('statusbar.hasUpdate')"
         />
-      </span>
+      </button>
+      <button
+        v-else
+        type="button"
+        class="statusbar-item statusbar-version statusbar-version-loading"
+        data-testid="statusbar-version-loading"
+        :title="t('statusbar.versionLoadingTip')"
+        @click="emit('retryVersion')"
+      >
+        <span>v…</span>
+      </button>
     </div>
 
     <HomeVersionModal
@@ -225,6 +249,7 @@ onMounted(() => { void refreshFallback() })
 
 <style scoped>
 .status-bar {
+  container-type: inline-size;
   height: 24px;
   background: var(--bg-panel);
   border-top: 1px solid var(--border-default);
@@ -239,12 +264,16 @@ onMounted(() => { void refreshFallback() })
 
 .statusbar-left {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
   gap: var(--space-3);
 }
 
 .statusbar-right {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2);
 }
@@ -264,11 +293,18 @@ onMounted(() => { void refreshFallback() })
 }
 
 .statusbar-item:hover:not(:disabled) { background: var(--bg-hover); }
+.statusbar-item:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
 .statusbar-item:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .statusbar-branch {
+  min-width: 60px;
+  max-width: 35cqi;
   color: var(--accent-blue);
   font-weight: var(--fw-medium);
+}
+.statusbar-branch-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .statusbar-sync { display: inline-flex; align-items: center; gap: 3px; }
@@ -302,6 +338,7 @@ onMounted(() => { void refreshFallback() })
 .changes-label { margin-left: var(--space-1); color: var(--text-dim); }
 
 .statusbar-remote {
+  min-width: var(--hit-target-min);
   max-width: 280px;
   overflow: hidden;
   display: inline-flex;
@@ -325,6 +362,13 @@ onMounted(() => { void refreshFallback() })
 .statusbar-version:hover { color: var(--brand-accent); background: var(--brand-accent-soft); }
 .statusbar-version.has-update { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 12%, transparent); }
 
+/* 占位徽标（P-20261208-2）：buildInfo 缺席态灰色 v…——比真值态 (--text-dim) 再暗
+   一档的 --text-muted 表「还没就绪」，可点击（手动恢复出口）故沿用 statusbar-item
+   的 pointer/hover 族样式；无 has-update 态（更新点亮只在真值态有意义） */
+.statusbar-version-loading {
+  color: var(--text-muted);
+}
+
 .update-dot {
   display: inline-block;
   width: 6px; height: 6px;
@@ -344,17 +388,15 @@ onMounted(() => { void refreshFallback() })
    分支名留出省略空间 */
 @media (max-width: 700px) {
   .status-bar { padding: 0 var(--space-2); }
+  .statusbar-right { display: none; }
+}
+/* 侧栏挤窄主区时，为版本入口留出空间，远端地址仍可悬停查看或点击复制。 */
+@container (max-width: 540px) {
   .statusbar-left {
     gap: var(--space-1);
-    min-width: 0;
-    overflow: hidden;
   }
-  .statusbar-right { display: none; }
   .statusbar-branch {
     max-width: 110px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    display: inline-flex;
   }
   .statusbar-changes .changes-label { display: none; }
   /* 降级微标窄屏收起文字只留图标（P-20261019-7 同空间纪律）：指示语义仍在，

@@ -572,7 +572,18 @@ commit/push/pull/reset/rollback/merge/rebase/stash/tag/worktree 等）与该项�
                                             与 dispatch（上端点）组合成「选机→
                                             派活」。诚实边界：各实例日期串是
                                             对端本地时区口径，跨时区部署的行与
-                                            中心日界可能差一天`,
+                                            中心日界可能差一天
+- GET    /api/system/health                 实例健康摘要含 resources 内存面
+                                            （P-20261212-1，只读）：process.rssMB
+                                            =进程常驻内存（真实占用口径，非
+                                            MemStats.Sys 申请总量）、machine =
+                                            整机内存水位 {totalMB,availableMB,
+                                            usedMB,usedPercent,level（ok/warn/
+                                            crit，>80/>90）}。批量起会话/编队前
+                                            可据 availableMB 与 level 判并发规模
+                                            ——machine.level 非 ok 或 availableMB
+                                            低于余量时避免继续加会话；平台不
+                                            支持时对应字段为 null，缺席不是 0`,
 		},
 		Section{
 			ID: "audit", Title: "审计日志（安全事件时间线与 CSV 切片导出）", Order: 26,
@@ -1079,7 +1090,7 @@ preview.port {"port":<远端端口>,"label":"...","hostId":"<主机ID>"}——�
 - GET  /api/projects/:id/file/diff          工作区单文件 diff
 - GET  /api/projects/:id/blame?file=        文件 blame
 - GET  /api/projects/:id/log                提交历史；支持过滤与分页参数
-      ?author=（作者）&since=&until=（YYYY-MM-DD 时间范围）&limit=&skip=&branch=
+      ?author= 可重复传=多作者 OR 并集（字面子串大小写不敏感与 search 同口径，单值兼容）&since=&until=（YYYY-MM-DD 时间范围）&limit=&skip=&branch=
 - GET  /api/projects/:id/log/search?query=  按提交消息搜索（内容+hash 片段）；可选 &branch= 按分支收窄，缺省全分支
 - GET  /api/projects/:id/log/file?file=     单文件提交历史
 - GET  /api/projects/:id/log/directory?path= 目录提交历史

@@ -61,6 +61,21 @@ test.afterAll(async () => {
   try { fs.rmSync(projDir, { recursive: true, force: true }) } catch { /* 占用忽略 */ }
 })
 
+test('本地路径空值就地提示，输入法确认不触发提交', async ({ page }) => {
+  await fixedLocale(page)
+  await gotoAndUnlock(page, '/')
+  await page.getByRole('button', { name: '添加项目' }).first().click()
+  const modal = page.locator('.workspace-form-dialog')
+  const input = modal.getByRole('textbox', { name: '项目路径' })
+  await input.press('Enter')
+  await expect(modal.getByRole('alert')).toContainText('请填写项目路径')
+  await input.fill('demo')
+  await expect(modal.getByRole('alert')).toHaveCount(0)
+  await input.clear()
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await expect(modal.getByRole('alert')).toHaveCount(0)
+})
+
 test('项目路径 Enter 直达提交：注册项目并关闭弹窗', async ({ page }) => {
   await fixedLocale(page)
   await gotoAndUnlock(page, `${API_BASE}/`)

@@ -161,14 +161,40 @@ type RuntimeInputs struct {
 	// ShareHealth GET /api/share 阶段耗时投影（P-20261124-1 S1⑥）：由
 	// api/share 统计环导出（无 token/path/query）；nil = 未装配写 skipped
 	ShareHealth any
+	// WSAttach 终端 WS scrollback 回放计时环（P-20261223-8 S4）：api 层从
+	// terminal 包注入（字节/帧数/耗时，无会话 id 无输出字节）；nil = 未装配
+	// 写 skipped
+	WSAttach any
 	// Watcher 文件监听统计（P-20261124-1 S1⑥b）：api 层经 watchapi 桥注入
 	// （计数/类别，无路径/无 error 原文）；nil = 未装配
 	Watcher any
 	// SelfProbe 自连接探测（P-20261124-1 S3③）：api 层实现（复用
 	// /api/system/network 地址清单），nil = 非 deep 或 CLI 形态
 	SelfProbe any
+	// TimedOut 超时被放弃的投影名清单（P-20261223-2 S1）：逐项投影超过
+	// 「单项 5s 且不越过整包 Deadline」即置 nil 并把名字记在这里——renderRuntime
+	// 据此写显式 skipped 占位并入 notes（不再静默省略键），读者不用猜
+	// 「这段是 0 还是没采到」
+	TimedOut []string
+	// Probes 逐项投影计时（P-20261223-2 S2）：api 层在 Plan 之前执行、拿不到
+	// CollectionReport（它在 Plan 内部才创建），逐项耗时经这里携带，由编排层
+	// 建表后转登为 runtime:<name> 探针行——「预算被谁吃了」从此在
+	// collection-report 里可查。CLI 形态恒空
+	Probes []RuntimeProbe
 	// Notes 注入侧已知的缺席说明（如 store 未初始化）
 	Notes []string
+}
+
+// RuntimeProbe 单项运行态投影的计时账（RuntimeInputs.Probes 的条目；转登
+// collection-report 前的中间形态）。Status 取值与 ProbeStatus 字面一致
+// （ok/timeout），编排层直接当字符串状态转登，无再映射
+type RuntimeProbe struct {
+	// Name 投影名（ingress/egress/selfcheck/…；探针 ID = "runtime:"+Name）
+	Name string `json:"name"`
+	// DurationMS 实际耗时（含被放弃的等待时长）
+	DurationMS int64 `json:"durationMs"`
+	// Status ok | timeout
+	Status string `json:"status"`
 }
 
 // Entry manifest 条目：原大小/含入字节/省略字节/原因

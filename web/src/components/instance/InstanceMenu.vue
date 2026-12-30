@@ -6,7 +6,7 @@ import { NIcon } from 'naive-ui'
 import { AddOutline, GridOutline, SettingsOutline, CheckmarkOutline, RefreshOutline, GitNetworkOutline, NotificationsOutline } from '@vicons/ionicons5'
 import { useInstanceStore, type Instance } from '../../stores/instance'
 import { useI18n } from '../../composables/useI18n'
-import { getInstanceDotColor, getInstanceHost, getInstanceDisplayName } from './instanceStatus'
+import { getInstanceDotColor, getInstanceHost, getInstanceDisplayName } from '../../utils/instanceStatus'
 
 const props = defineProps<{
   show: boolean

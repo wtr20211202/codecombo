@@ -17,6 +17,10 @@ import { useI18n } from './useI18n'
  * - 预发布分档（P-20261010-2）：检查更新/可升级列表默认只取稳定版（semver
  *   prerelease 过滤，alpha 不再被当「最新」推荐）；「显示预发布版本」为会话态
  *   开关，当前已在预发布通道时如实提示但不自动降级（用户自决）
+ * - 过期补查（P-20261223-7 服务端缓存配套）：服务端 6h 进程内缓存先回旧数据
+ *   （stale:true + fetchedAt）再后台刷新；本侧记账 fetchedAt/stale，打开弹窗
+ *   或无数据 / stale / 超期时补查点亮角标；升级成功后的检查带 force（服务端
+ *   跳过缓存同步现跑）
  */
 export interface DshVersionInfo {
   version: string
@@ -169,15 +173,37 @@ export function useDshVersions(options: { reload: () => Promise<void> }) {
 
   async function openVersions() {
     showVersions.value = true
-    if (allVersions.value.length === 0) void checkVersions()
+    // 无数据 / 上次响应带 stale / fetchedAt 超期（P-20261223-7 过期补查）：
+    // 服务端缓存先回旧数据再后台刷新，这里补查让角标随刷新结果点亮
+    if (versionsDataStale()) void checkVersions()
   }
 
-  async function checkVersions() {
+  // ============== 过期补查（P-20261223-7 服务端缓存配套） ==============
+  /** 服务端缓存新鲜期（dshVersionsCacheTTL 同源：6h），前端据此判「要不要补查」 */
+  const DSH_VERSIONS_FRESH_MS = 6 * 60 * 60 * 1000
+  /** 上次版本响应的时点与陈旧标记：fetchedAt 取服务端探测时点（Unix 毫秒）；
+   *  响应缺 fetchedAt（旧后端/mock 桩）时以本地接收时点近似——错峰触发面
+   *  （iframe load / 8s 兜底）依赖它跳过 6h 窗口内的重复补查 */
+  const lastFetchedAtMs = ref(0)
+  const lastResponseStale = ref(false)
+
+  /** 数据待刷新：还没拿到过数据、上次就是 stale 旧数据、或 fetchedAt 已超 6h */
+  function versionsDataStale(): boolean {
+    if (allVersions.value.length === 0) return true
+    if (lastResponseStale.value) return true
+    return lastFetchedAtMs.value <= 0 || Date.now() - lastFetchedAtMs.value > DSH_VERSIONS_FRESH_MS
+  }
+
+  async function checkVersions(force = false) {
+    // 错峰触发面（iframe load / 8s 兜底，切换目标/Ctrl+R 每次都会进来）高频
+    // 复入：数据已加载且服务端时点仍新鲜时跳过（服务端缓存命中本就毫秒级，
+    // 免请求免渲染）；force（升级后 / 弹窗手动检查）不受此控
+    if (!force && !versionsDataStale()) return
     verLoading.value = true
     upError.value = ''
     try {
-      const res = (await settingsApi.dshVersions()) as unknown as {
-        data?: { current?: string; latest?: string; versions?: DshVersionInfo[]; rollbackVersion?: string }
+      const res = (await settingsApi.dshVersions(force ? { force: true } : undefined)) as unknown as {
+        data?: { current?: string; latest?: string; versions?: DshVersionInfo[]; rollbackVersion?: string; fetchedAt?: number; stale?: boolean }
       }
       const d = res?.data || {}
       currentVersion.value = d.current || ''
@@ -187,6 +213,9 @@ export function useDshVersions(options: { reload: () => Promise<void> }) {
       // 页面刷新/换会话后常驻回退入口仍成立，不依赖本轮升级流程的记忆
       rollbackVersion.value = d.rollbackVersion || ''
       canRollback.value = !!rollbackVersion.value
+      // 过期补查记账（P-20261223-7）：服务端探测时点 + 是否 stale 旧数据
+      lastResponseStale.value = !!d.stale
+      lastFetchedAtMs.value = typeof d.fetchedAt === 'number' && d.fetchedAt > 0 ? d.fetchedAt : Date.now()
       // 最新版默认选中（新→旧列表首项）
       selectedVersion.value = newerVersions.value[0]?.version || ''
     } catch (e: unknown) {
@@ -239,7 +268,9 @@ export function useDshVersions(options: { reload: () => Promise<void> }) {
       if (rs?.data?.ok) {
         upState.value = 'idle'
         await options.reload()
-        await checkVersions() // 刷新当前版本与可升级列表（角标随真实状态消隐）
+        // 刷新当前版本与可升级列表（角标随真实状态消隐）；force=1 服务端跳过
+        // 缓存同步现跑——升级后的角标/弹窗必须反映真实新版本（P-20261223-7）
+        await checkVersions(true)
       } else {
         upState.value = 'failed'
         upError.value = t('dshConsole.upRestartFailedHint')

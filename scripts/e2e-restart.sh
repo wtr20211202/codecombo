@@ -114,7 +114,10 @@ if [ "$SKIP_BUILD" != "1" ]; then
     go build -o "$BIN" .
   fi
 fi
-./"$BIN" start -d "$DATA" --no-tls -p "$PORT"
+# 内存水位巡检默认关（P-20261212-1）：e2e 套件的 notification-center.spec 有
+# 不带过滤的 .notify-badge toHaveCount(0) 全局断言——巡检若在套件中途因测试
+# 机器内存超阈值入账告警即打红整组用例。显式 CC_MEM_WATCH=on 可开（调阈值用）
+CC_MEM_WATCH="${CC_MEM_WATCH:-off}" ./"$BIN" start -d "$DATA" --no-tls -p "$PORT"
 
 for i in $(seq 1 90); do
   if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/"; then

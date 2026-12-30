@@ -65,6 +65,11 @@ func TestDailyHandlerLevelVarDynamic(t *testing.T) {
 	}
 	logger.Debug("debug-line-after")
 
+	// 日志行经有界队列异步写（P-20261223-3）：落盘由后台消费者承担，显式
+	// Close 排空后再读文件——否则 200ms 冲刷周期下本断言偶发红。defer 的
+	// Close 幂等，重复调用无害（顺带回归幂等性）
+	h.Close()
+
 	body := readDailyLog(t, dir)
 	if strings.Contains(body, "debug-line-before") {
 		t.Fatalf("line before level switch must stay filtered, got %q", body)

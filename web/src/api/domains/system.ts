@@ -311,8 +311,8 @@ export const settingsApi = {
   dshTargetCreate: (data: { name: string; base: string; token?: string }) => api.post('/tools/dsh/targets', data),
   dshTargetUpdate: (id: string, data: { name: string; base: string; token?: string }) => api.put(`/tools/dsh/targets/${id}`, data),
   dshTargetDelete: (id: string) => api.delete(`/tools/dsh/targets/${id}`),
-  // dsh 升级链路：版本列表 / 记录回退点 / npm 安装（长请求）/ 重启加载新版 / 回退
-  dshVersions: () => api.get('/tools/dsh/versions'),
+  // dsh 升级链路：版本列表（进程内缓存 P-20261223-7，?force=1 跳缓存等新结果）/ 记录回退点 / npm 安装（长请求）/ 重启加载新版 / 回退
+  dshVersions: (opts?: { force?: boolean }) => api.get('/tools/dsh/versions', { params: opts?.force ? { force: 1 } : undefined }),
   dshUpgradePrepare: (version: string) => api.post('/tools/dsh/upgrade/prepare', { version }, { timeout: 60000 }),
   dshUpgradeInstall: (version: string) => api.post('/tools/dsh/upgrade/install', { version }, { timeout: 600000 }),
   dshUpgradeRestart: () => api.post('/tools/dsh/upgrade/restart', {}, { timeout: 180000 }),
@@ -574,6 +574,32 @@ export const ingressApi = {
     api.get<IngressOverview>('/system/ingress-overview', config) as unknown as Promise<IngressOverview>,
 }
 
+// 内存资源分组（P-20261212-1）：InstanceHealth.resources——进程常驻内存
+// （RSS，真实占用口径）+ 整机内存水位。旧服务端/平台不支持时字段缺席
+//（null），前端按「缺席显示 —」降级，不装 0
+export interface ResourceProcess {
+  /** 进程常驻内存 MB（常驻集含共享页；非 MemStats.Sys 的申请总量口径） */
+  rssMB: number
+  /** Windows 私有提交量 MB（仅 Windows 有值；其他平台缺席） */
+  privateMB?: number
+}
+export interface ResourceMachine {
+  totalMB: number
+  availableMB: number
+  usedMB: number
+  usedPercent: number
+  /** ok / warn（>80%）/ crit（>90%），服务端判档，前端只渲染 */
+  level: 'ok' | 'warn' | 'crit'
+}
+export interface HealthResources {
+  process: ResourceProcess | null
+  machine: ResourceMachine | null
+  /** 本次采样 RFC3339（3s 节流缓存内复用同一时刻） */
+  sampledAt: string
+  /** 采样失败/降级口径注记（语言中立原文） */
+  note?: string
+}
+
 // 实例健康摘要（P-20261003-28）：metrics 自省四项 JSON 直取，值班大屏健康卡
 // 30s 轮询消费；与 /api/metrics 同门控面（管理面鉴权由组中间件承担）
 export interface InstanceHealth {
@@ -595,6 +621,8 @@ export interface InstanceHealth {
   gitWaiting: number
   /** 本进程内排队峰值（sc_git_waiting_peak 同源，并发上限标定观测面） */
   gitWaitingPeak: number
+  /** 内存资源（P-20261212-1；旧服务端缺席 → undefined，按 null 同语义降级） */
+  resources?: HealthResources | null
 }
 export const systemHealthApi = {
   get: (config?: AxiosRequestConfig) =>
@@ -663,7 +691,8 @@ export interface SelfCheckSnapshot {
   /** 数据盘可用/总量 MB（DataDir 所在卷，disk 条目同源） */
   diskAvailMB?: number
   diskTotalMB?: number
-  /** 进程堆内存 MB（与 /api/system/health 同源；系统级内存无跨平台读取源） */
+  /** 进程堆内存 MB（与 /api/system/health 同源；系统级内存自 P-20261212-1
+   * 起有跨平台读取源 sysinfo.MachineMemory，但体检快照口径未随本案切换） */
   memUsedMB?: number
   /** OSC 133 运行点亮的会话数（shell 集成缺失恒 0 = 未采集） */
   activeSessions?: number

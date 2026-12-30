@@ -14,6 +14,7 @@ import {
 import { useI18n } from '../../composables/useI18n'
 import { promptDialog } from '../../composables/useDialog'
 import { relativeTimeParts } from '../../utils/relative-time'
+import { displayNoteTitle } from '../../utils/noteTitle'
 import type { NotesEngine } from '../../composables/useNotesMulti'
 
 const props = defineProps<{
@@ -61,8 +62,11 @@ function fmtUpdatedAt(iso: string): string {
   return t(`agentTerminal.${p.key}`, { n: p.n })
 }
 
-function noteTitle(n: { title: string }): string {
-  return n.title || t('notes.panel.untitled')
+/** 展示标题收口 displayNoteTitle（P-20261210-1）：空标题篇带服务端序号区分；
+ *  重命名预填（onRename 传原始 n.title）与标题搜索（上方 filter 按原始空标题
+ *  匹配）不掺展示缀号——编辑/匹配面走数据，展示面走本收口 */
+function noteTitle(n: { title: string; untitledSeq?: number }): string {
+  return displayNoteTitle(n, t)
 }
 
 /** 重命名（promptDialog——confirmDialog 同族 n-modal，window.prompt 阻塞主线程

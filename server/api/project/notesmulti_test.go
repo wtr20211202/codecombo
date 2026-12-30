@@ -443,3 +443,67 @@ func titlesOf(items []map[string]any) []string {
 
 // urlQueryEscape 测试辅助：查询参数转义
 func urlQueryEscape(s string) string { return url.QueryEscape(s) }
+
+// TestNotesMulti_UntitledSeqChain 链路白名单贯通（P-20261210-1 S1+）：POST 建
+// 空标题篇响应携 seq=1；清单 notesMeta 携 untitledSeq；PUT 重命名响应与后续
+// 清单释放（字段归零省略）；GET 单篇全量直出携带——数字到得了投诉面（tab/
+// 侧栏清单链路的字段白名单三处之一在 handler，前端两处由 vitest 钉）
+func TestNotesMulti_UntitledSeqChain(t *testing.T) {
+	r := setupNotesGlobalTest(t)
+
+	a := createGlobalNote(t, r, "", "untitled body")
+	if a.UntitledSeq != 1 {
+		t.Fatalf("created untitled note seq = %d, want 1", a.UntitledSeq)
+	}
+
+	// 清单面：untitledSeq 字段在列且值正确
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/notes", nil))
+	var list struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("list body: %v", err)
+	}
+	if len(list.Data) != 1 {
+		t.Fatalf("expected 1 note, got %d", len(list.Data))
+	}
+	if got, ok := list.Data[0]["untitledSeq"].(float64); !ok || int(got) != 1 {
+		t.Errorf("list meta untitledSeq = %v, want 1", list.Data[0]["untitledSeq"])
+	}
+
+	// 重命名释放：PUT 响应 seq 归 0，清单字段省略（omitempty）
+	titled := `"有名字了"`
+	w = putNote(r, "/api/notes/"+a.ID, `{"content":"untitled body","title":`+titled+`}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("rename put: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var putRes struct {
+		Data store.MultiNote `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &putRes); err != nil || putRes.Data.UntitledSeq != 0 {
+		t.Errorf("renamed note response seq = %d err=%v, want 0", putRes.Data.UntitledSeq, err)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/notes", nil))
+	if strings.Contains(w.Body.String(), "untitledSeq") {
+		t.Errorf("renamed note must omit untitledSeq in list, got %s", w.Body.String())
+	}
+
+	// GET 单篇全量直出天然携带（清空标题后重新分配）
+	w = putNote(r, "/api/notes/"+a.ID, `{"content":"untitled body","title":""}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear-title put: expected 200, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/notes/"+a.ID, nil))
+	var getRes struct {
+		Data store.MultiNote `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &getRes); err != nil {
+		t.Fatalf("get body: %v", err)
+	}
+	if getRes.Data.UntitledSeq != 1 {
+		t.Errorf("cleared-title note seq = %d, want 1 (lowest free reused)", getRes.Data.UntitledSeq)
+	}
+}

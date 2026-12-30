@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
 import { deflateSync } from 'node:zlib'
-import { DEFAULT_PASSWORD, gotoAndUnlock } from '../../tests/helpers'
+import { DEFAULT_PASSWORD, gotoAndUnlock, setLockEnabled } from '../../tests/helpers'
 
 /**
  * 项目文件直接预览（统一双视图）E2E（P-20261119-4 S3，用户主诉路径）：
@@ -31,6 +31,11 @@ const CSV = `${DIR}/data.csv`
 const MD = `${DIR}/notes.md`
 const HTML = `${DIR}/page.html`
 const MD_WIDE = `${DIR}/wide-img.md`
+// P-20261213-2 前缀修正样张：html 相对图片（img 引用同目录 pic.png）与
+// 带图片+明文 html 嵌入条目的 docx（壳页闭环例）
+const HTML_REL = `${DIR}/page-rel.html`
+const HTML_PIC = `${DIR}/pic.png`
+const EMBED_DOCX = `${DIR}/report-embed.docx`
 
 /** 真·宽 PNG（1600x2 8-bit 灰度，几十字节）：灰度 IHDR + 全零扫描线 deflate。
  *  标准语法形态用它证明「原图宽于容器」的缩放前提；data URI 内联规避应用侧
@@ -41,6 +46,9 @@ function buildWidePng(): Buffer {
     for (let i = 0; i < 256; i++) {
       let c = i
       for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
+      // 表填充不可省：缺行时表恒零 → crc32 恒 0xFFFFFFFF → 关键块 CRC 全错
+      // （P-20261213-2 修复：naturalWidth 断言首次要求真解码，暴露此夹具缺陷）
+      t[i] = c >>> 0
     }
     return t
   })()
@@ -73,14 +81,9 @@ function buildWidePng(): Buffer {
   ])
 }
 
-/** 最小 docx（零压缩 zip；服务端按 zip 结构解）——正文一个标题段；
- *  paragraphs 参数撑出超长文档（P-20261120-5 布局收容用例：滚动收容断言
- *  需要内容高度数倍于视口） */
-function buildDocx(paragraphs = 1): Buffer {
-  const body = Array.from({ length: paragraphs }, (_, i) =>
-    `<w:p><w:r><w:t>长文档收容验收段 ${i + 1}：本段用于把文档撑到视口多倍高度验证预览容器滚动收容。</w:t></w:r></w:p>`,
-  ).join('')
-  const doc = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>预览验收标题</w:t></w:r></w:p>${body}</w:body></w:document>`
+/** store 形态（零压缩）zip 打包器——buildDocx 与嵌入夹具（P-20261213-2
+ *  图片+html 嵌入条目）共用的单一落字点（夹具保真：CRC/头字段一处实现） */
+function buildStoreZip(entries: { name: string; data: Buffer }[]): Buffer {
   const crcTable = (() => {
     const t = new Uint32Array(256)
     for (let i = 0; i < 256; i++) {
@@ -95,10 +98,6 @@ function buildDocx(paragraphs = 1): Buffer {
     for (const v of b) c = crcTable[(c ^ v) & 0xFF] ^ (c >>> 8)
     return (c ^ 0xFFFFFFFF) >>> 0
   }
-  const entries = [
-    { name: 'word/document.xml', data: Buffer.from(doc) },
-    { name: 'word/_rels/document.xml.rels', data: Buffer.from('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>') },
-  ]
   const parts: Buffer[] = []
   const central: Buffer[] = []
   let offset = 0
@@ -138,6 +137,44 @@ function buildDocx(paragraphs = 1): Buffer {
   eocd.writeUInt32LE(cdBuf.length, 12)
   eocd.writeUInt32LE(cdStart, 16)
   return Buffer.concat([...parts, cdBuf, eocd])
+}
+
+/** 最小 docx（零压缩 zip；服务端按 zip 结构解）——正文一个标题段；
+ *  paragraphs 参数撑出超长文档（P-20261120-5 布局收容用例：滚动收容断言
+ *  需要内容高度数倍于视口） */
+function buildDocx(paragraphs = 1): Buffer {
+  const body = Array.from({ length: paragraphs }, (_, i) =>
+    `<w:p><w:r><w:t>长文档收容验收段 ${i + 1}：本段用于把文档撑到视口多倍高度验证预览容器滚动收容。</w:t></w:r></w:p>`,
+  ).join('')
+  const doc = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>预览验收标题</w:t></w:r></w:p>${body}</w:body></w:document>`
+  return buildStoreZip([
+    { name: 'word/document.xml', data: Buffer.from(doc) },
+    { name: 'word/_rels/document.xml.rels', data: Buffer.from('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>') },
+  ])
+}
+
+/** 带一张真 PNG 与一个明文 html 嵌入条目的 docx（P-20261213-2 壳页闭环例）：
+ *  rels 关系 + w:object 引用；嵌入条目非 CFB 明文（embed preview 直通，
+ *  server/api/files/preview_test.go TestFileEmbed_AttachmentBaselineAndPreviewWhitelist
+ *  先例同构）；rels/w:object XML 形态与 server/filepreview/fixtures 构造器
+ *  同源（ImgRel/BlipXML/EmbedRel/ObjectXML，package 类型） */
+function buildEmbedDocx(png: Buffer): Buffer {
+  const doc = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
+    `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>嵌入壳页闭环验收</w:t></w:r></w:p>` +
+    `<w:p><w:r><w:drawing><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:blip r:embed="rId1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></a:graphic></w:drawing></w:r></w:p>` +
+    `<w:p><w:r><w:object><o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" Type="Embed" ProgID="Package" r:id="rHtml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></w:object></w:r></w:p>` +
+    `</w:body></w:document>`
+  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.png"/>` +
+    `<Relationship Id="rHtml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="embeddings/attached.html"/>` +
+    `</Relationships>`
+  return buildStoreZip([
+    { name: 'word/document.xml', data: Buffer.from(doc) },
+    { name: 'word/_rels/document.xml.rels', data: Buffer.from(rels) },
+    { name: 'word/media/photo.png', data: png },
+    { name: 'word/embeddings/attached.html', data: Buffer.from('<!doctype html><html><body><p>ok</p></body></html>') },
+  ])
 }
 
 async function unlockHeaders(request: APIRequestContext): Promise<Record<string, string>> {
@@ -200,12 +237,40 @@ test.beforeAll(async ({ request }) => {
     '',
   ].join('\n')
   await putFile(request, headers, projectId, MD_WIDE, wideMd)
+  // P-20261213-2 夹具：html 相对图片样张 + 同目录真 PNG（buildWidePng 复用
+  // ——媒体条目须浏览器可解码，naturalWidth>0 才成立）+ 嵌入 docx（multipart
+  // 上传通道，二进制直写无端点）
+  await putFile(request, headers, projectId, HTML_REL, '<!doctype html><html><head><title>rel</title></head><body><p id="ok">rel body</p><img id="pic" src="pic.png"></body></html>')
+  const upPic = await request.post(`${BASE}/api/projects/${projectId}/file/upload?dest=${DIR}`, {
+    headers: { 'X-Lock-Token': headers['X-Lock-Token'] },
+    multipart: { files: { name: 'pic.png', mimeType: 'image/png', buffer: buildWidePng() } },
+  })
+  expect(upPic.ok(), await upPic.text()).toBeTruthy()
+  const upEmbed = await request.post(`${BASE}/api/projects/${projectId}/file/upload?dest=${DIR}`, {
+    headers: { 'X-Lock-Token': headers['X-Lock-Token'] },
+    multipart: { files: { name: 'report-embed.docx', mimeType: 'application/octet-stream', buffer: buildEmbedDocx(buildWidePng()) } },
+  })
+  expect(upEmbed.ok(), await upEmbed.text()).toBeTruthy()
 })
 
 test.afterAll(async ({ request }) => {
-  for (const p of [DOCX, LONG_DOCX, CSV, MD, HTML, MD_WIDE]) {
+  for (const p of [DOCX, LONG_DOCX, CSV, MD, HTML, MD_WIDE, HTML_REL, HTML_PIC, EMBED_DOCX]) {
     await request.post(`${BASE}/api/projects/${projectId}/file/delete`, { headers, data: { path: p } })
   }
+  // uiState 复位（md-preview-links.spec beforeAll/afterAll 先例同构，零断言
+  // 削减）：本 spec 用例经真实 UI 打开夹具，编辑器 tab 现场持久进服务端
+  // uiState（editor.openFiles + activeIndex=最后打开的夹具）——上方删除夹具
+  // 后残留悬挂 tab；同套件后续 spec（instance-switch-regression 等）冷启
+  // 恢复 active tab 时对已删文件发 file-policy/file 两请求，本机 404 被其
+  // 「零非预期 4xx」断言计红。P-20261213-2 续跑勘因：该恢复链 404 在基线
+  // 3c7ae1ed 以旧夹具 report-long.docx 同型复现（机制非本案引入），但本案
+  // 新例把新夹具留成尾活跃 tab，本 spec 须自清服务端残留。
+  // {local:null} = 整条本机工作区车道回「从未配置」形态（服务端浅合并按
+  // 命名空间替换，下次真实使用自然重建）
+  await request.put(`${BASE}/api/ui-state`, {
+    headers: { 'Content-Type': 'application/json', 'X-Lock-Token': headers['X-Lock-Token'] },
+    data: { local: null },
+  })
 })
 
 async function openFile(page: import('@playwright/test').Page, path: string) {
@@ -311,7 +376,11 @@ test('md 宽图适配+灯箱（P-20261120-3）：属性图高度释放随宽等�
   }
   const attrBox = await imgs.nth(1).boundingBox()
   expect(attrBox!.height, '属性钉死高度释放（缺陷形态 ~1600px 巨条）').toBeLessThan(600)
-  expect(Math.abs(attrBox!.height / attrBox!.width - 1600 / 3000), '等比守恒').toBeLessThan(0.02)
+  // 等比守恒按夹具**内禀比**（1600x2）断言——P-20261213-2 修复 buildWidePng
+  // 缺失的 CRC 表填充后图片首次真解码，旧期望 1600/3000（=width/height 属性
+  // 比）只曾被坏图的属性回退布局满足，未证明解码；真实级联 = max-width 钳宽
+  // + height:auto 按内禀比释放
+  expect(Math.abs(attrBox!.height / attrBox!.width - 2 / 1600), '等比守恒').toBeLessThan(0.02)
 
   // 灯箱（整幅预览面）：点击开 → Esc 关 → 重开 → 点击遮罩关
   await imgs.nth(1).click()
@@ -459,4 +528,74 @@ test('git 面板开合：预览滚动口与面板矩形零交叠，工具栏恒�
   }))
   expect(after.pvBottom).toBeLessThanOrEqual(after.winH)
   expect(after.docH).toBeLessThanOrEqual(after.winH)
+})
+
+// ── 远程实例上下文的服务端前缀修正（P-20261213-2）：html 相对 <base>、
+// docx 载荷媒体基座代入与 api 侧壳页相对链接的浏览器级兜底（服务端单测只能
+// 钉输出串，相对引用的解析正确性靠浏览器标准行为——本机形态解析结果等价；
+// 新例开头显式归一化锁态：e2e 锁态不保证停用，audit-log 等会切锁） ──
+
+test('html 相对子资源：相对 <base> 下同目录图片按文档 URL 回源加载（P-20261213-2 S1）', async ({ page }) => {
+  await gotoAndUnlock(page, `${BASE}/project?project=${projectId}&file=${encodeURIComponent(HTML_REL)}`)
+  await setLockEnabled(page, false)
+  await openFile(page, HTML_REL)
+  await expect(page.locator('.monaco-editor').first()).toBeVisible({ timeout: 15000 })
+  await page.getByTestId('pv-mode-preview').click()
+  const frame = page.frameLocator('.file-preview-view iframe.fpv-frame')
+  // 文档本体可达（htmlview 沙箱 frame 渲染正文）
+  await expect(frame.locator('#ok')).toHaveText('rel body', { timeout: 15000 })
+  // 相对图片：文档 URL 目录 …/file/ + 相对基座 rel/ → /file/rel/pic.png，
+  // 以「真实解码出位图」兜底解析正确性（naturalWidth>0 = 字节面可达且是 PNG）
+  const pic = frame.locator('#pic')
+  await expect.poll(
+    async () => pic.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+    { timeout: 15000 },
+  ).toBeGreaterThan(0)
+})
+
+test('docx 内嵌图片与 api 侧壳页闭环：载荷基座代入+壳页相对链接往返零丢失（P-20261213-2 S2/S3）', async ({ page }) => {
+  await gotoAndUnlock(page, `${BASE}/project?project=${projectId}&file=${encodeURIComponent(EMBED_DOCX)}`)
+  await setLockEnabled(page, false)
+  await openFile(page, EMBED_DOCX)
+  // 前序用例可能残留 docx 源码偏好——防御归位预览态
+  if (await page.locator('[data-testid="file-source-card"]').count()) {
+    await page.getByTestId('pv-mode-preview').click()
+  }
+  await expect(page.getByTestId('fpv-payload')).toBeVisible({ timeout: 20000 })
+  // 内嵌图片：载荷 img src 已代入本机基座（token 替换后形态）且真实解码
+  const img = page.getByTestId('fpv-payload').locator('img').first()
+  await expect(img).toHaveAttribute('src', /\/api\/projects\/[^/]+\/file\/media\?/)
+  await expect.poll(
+    async () => img.evaluate((el) => (el as HTMLImageElement).naturalWidth),
+    { timeout: 15000 },
+  ).toBeGreaterThan(0)
+  // 嵌入对象「预览」：载荷链接 target=_blank → 新标签壳页（ui=1）
+  const [shell] = await Promise.all([
+    page.waitForEvent('popup'),
+    page.locator('.doc-embed a[href*="ui=1"]').click(),
+  ])
+  const embedPath = `/api/projects/${projectId}/file/embed`
+  await expect.poll(() => shell.url(), { timeout: 15000 }).toContain(embedPath)
+  expect(shell.url()).toContain('ui=1')
+  // 壳页相对引用原值（getAttribute 取字面量）：form action=embed、iframe src
+  // 以 embed? 开头——解析等价性由壳页地址本身已在端点路径上证明
+  await expect(shell.locator('form.shell-form')).toHaveAttribute('action', 'embed')
+  await expect(shell.locator('iframe.shell-frame')).toHaveAttribute('src', /^embed\?/)
+  // 开关提交（form GET action 相对解析）：落同一路径带 scripts=1
+  // （开关区默认折叠——收起态 checkbox 不可交互，先点开折叠区，
+  // share-docx-embed-preview.spec 两段式先例同构）
+  await shell.locator('details.shell-ctl > summary').click()
+  await shell.locator('input[name="scripts"]').check()
+  await shell.locator('.shell-apply').click()
+  await expect.poll(() => shell.url(), { timeout: 15000 }).toContain('scripts=1')
+  expect(shell.url()).toContain(embedPath)
+  // 全幅互转（只带 query 的相对引用）：URL 含 full=1 且路径不变
+  await shell.locator('.shell-full').click()
+  await expect.poll(() => shell.url(), { timeout: 15000 }).toContain('full=1')
+  expect(shell.url()).toContain(embedPath)
+  // 退出复原：URL 无 full=1、header/开关区回归（克隆 query 语义不回归）
+  await shell.locator('.shell-full-exit').click()
+  await expect.poll(() => shell.url(), { timeout: 15000 }).not.toContain('full=1')
+  await expect(shell.locator('details.shell-ctl')).toHaveCount(1)
+  await shell.close()
 })

@@ -1,7 +1,11 @@
-import type { Instance } from '../../stores/instance'
-import i18n from '../../i18n'
+import type { Instance } from '../stores/instance'
+import i18n from '../i18n'
 
 // 实例展示辅助：指示器首字母 / 状态点颜色 / 副行 host
+// 层位说明：纯展示辅助函数（无组件/无 DOM），原驻 components/instance/ 旁位；
+// P-20261218-1 起 http.ts（api 层）也要取实例展示名，而 import 分层门禁
+// check-import-boundaries 禁 api→components（含动态 import），故整族迁 utils
+//（api→utils 合法，utils→stores 仅 type import 无运行时边）——单一出口不拆分不复制
 
 export function getInstanceInitial(inst: Instance): string {
   if (inst.isLocal) {

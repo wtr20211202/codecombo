@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -334,5 +335,108 @@ func TestProxyHandler_RequestIDPassthrough(t *testing.T) {
 	got := w.Header().Values("X-Request-Id")
 	if len(got) != 1 || got[0] != "abcd1234abcd1234" {
 		t.Fatalf("response X-Request-Id = %v, want exactly [abcd1234abcd1234]", got)
+	}
+}
+
+// TestProxyHandler_EscapedPathFidelity 转义路径保真（P-20261218-2）：
+// 旧实现以 gin 已解码的 c.Param 拼目标 URL——# 被当 fragment、? 被当 query
+// 起点（路径截断致远端 404），% 后非两位十六进制时 http.NewRequest 直接
+// 报错（本端 502），%XX 字面量被错误二次解码成别的路径。修后按请求转义态
+// （EscapedPath）拼目标路径：假远端收到的转义路径与请求逐字一致，解码态
+// 还原出原文件名，且不向 query/fragment 泄露任何段
+func TestProxyHandler_EscapedPathFidelity(t *testing.T) {
+	cases := []struct {
+		name string
+		rel  string // 请求里通配段的转义形态（相对项目根）
+	}{
+		{"# 字面量不被拆成 fragment", "a%23b.md"},
+		{"? 字面量不被拆成 query", "q%3Fx.md"},
+		{"% 字面量不被拒为非法转义", "100%25.md"},
+		{"%XX 字面量不被二次解码", "a%2520b.md"},
+		{"CJK 与空格百分号编码保真", "%E4%B8%AD%E6%96%87%20%E7%A9%BA%E6%A0%BC.md"},
+	}
+	const relPrefix = "/api/projects/p/file/rel/"
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotEscaped, gotPath, gotRawQuery, gotFragment string
+			r, instID := setupProxyTest(t, func(w http.ResponseWriter, req *http.Request) {
+				gotEscaped = req.URL.EscapedPath()
+				gotPath = req.URL.Path
+				gotRawQuery = req.URL.RawQuery
+				gotFragment = req.URL.Fragment
+				w.WriteHeader(http.StatusOK)
+			})
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+				"/proxy/"+instID+relPrefix+tt.rel, nil))
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200, body=%s", w.Code, w.Body.String())
+			}
+			if gotEscaped != relPrefix+tt.rel {
+				t.Fatalf("remote escaped path = %s, want %s (verbatim)", gotEscaped, relPrefix+tt.rel)
+			}
+			wantDecoded, err := url.PathUnescape(relPrefix + tt.rel)
+			if err != nil {
+				t.Fatalf("test fixture invalid escape: %v", err)
+			}
+			if gotPath != wantDecoded {
+				t.Fatalf("remote decoded path = %s, want %s", gotPath, wantDecoded)
+			}
+			if gotRawQuery != "" || gotFragment != "" {
+				t.Fatalf("path must not leak into query/fragment: query=%q fragment=%q", gotRawQuery, gotFragment)
+			}
+		})
+	}
+}
+
+// TestProxyHandler_AIPathEscapedRemainderLongTimeout 长超时档回归钉
+// （P-20261218-2 评审必改2）：S1 后 getTimeout 的入参为转义态串——
+// /proxy/<id>/api/ai/chat/stream 经真实路由提取（escapedProxyRemainder）
+// 后仍须命中 /ai 长操作模式；ASCII 无保留字符路径转义态==解码态，不得漏判
+func TestProxyHandler_AIPathEscapedRemainderLongTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var got string
+	r := gin.New()
+	r.GET("/proxy/:instanceId/*path", func(c *gin.Context) {
+		got = escapedProxyRemainder(c, c.Param("instanceId"))
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/proxy/inst-1/api/ai/chat/stream", nil))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got != "api/ai/chat/stream" {
+		t.Fatalf("escaped remainder = %q, want api/ai/chat/stream", got)
+	}
+	rel := strings.TrimPrefix(got, "api/") // ProxyHandler 同款归一化后的 getTimeout 实参形态
+	if !isLongOperation(rel) {
+		t.Fatalf("isLongOperation(%q) = false; /api/ai/chat/stream must stay on the long-timeout tier after escaped-state extraction", rel)
+	}
+}
+
+// TestProxyHandler_RawQueryVerbatim query 保真回归钉（P-20261218-2 评审建议4）：
+// 含 %XX 的 query 值经 RawQuery 原样转发，远端收到的查询串逐字一致——
+// 路径改走转义态源不得影响 query 的原样拼接路径
+func TestProxyHandler_RawQueryVerbatim(t *testing.T) {
+	const wantQuery = "name=100%25&sym=a%23b"
+	var gotQuery string
+	r, instID := setupProxyTest(t, func(w http.ResponseWriter, req *http.Request) {
+		gotQuery = req.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/proxy/"+instID+"/api/projects/p/file/rel/index.html?"+wantQuery, nil))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if gotQuery != wantQuery {
+		t.Fatalf("remote raw query = %q, want verbatim %q", gotQuery, wantQuery)
 	}
 }

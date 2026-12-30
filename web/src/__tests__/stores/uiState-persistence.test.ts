@@ -100,23 +100,25 @@ describe('uiStateStore 命名空间读取器（脏数据防御）', () => {
     expect(state.lastViewedSessionId).toBe('t2')
   })
 
-  it('getRemoteConsoleState：缺省回落空 tabs/分组与关闭态', async () => {
+  it('getRemoteConsoleState：缺省回落空 tabs/分组/根级序与关闭态', async () => {
     mockServerData({ local: {} })
     const store = useUIStateStore()
     await expect(store.getRemoteConsoleState()).resolves.toEqual({
       tabs: [],
       groups: [],
+      rootOrder: [],
       open: false,
       sidebarCollapsed: false,
     })
   })
 
-  it('getRemoteConsoleState：合法数据透出（open/sidebarCollapsed 归一为布尔）', async () => {
+  it('getRemoteConsoleState：合法数据透出（open/sidebarCollapsed 归一为布尔，rootOrder 非数组回落空表）', async () => {
     mockServerData({
       local: {
         remoteConsole: {
           tabs: [{ hostId: 'h1', sessionId: 's1', title: 'web-1' }],
           groups: [{ id: 'g1', name: '前端', hostIds: ['h1'] }],
+          rootOrder: ['h1'],
           open: 1,
           sidebarCollapsed: 'yes',
         },
@@ -125,8 +127,13 @@ describe('uiStateStore 命名空间读取器（脏数据防御）', () => {
     const store = useUIStateStore()
     const state = await store.getRemoteConsoleState()
     expect(state.tabs).toHaveLength(1)
+    expect(state.rootOrder).toEqual(['h1'])
     expect(state.open).toBe(true)
     expect(state.sidebarCollapsed).toBe(true)
+    // 脏数据面（旧版本残留非数组）：回落空表零腐蚀（agentTerminal.projectOrder 同口径）
+    mockServerData({ local: { remoteConsole: { rootOrder: 'h1,h2' } } })
+    const dirty = await store.getRemoteConsoleState()
+    expect(dirty.rootOrder).toEqual([])
   })
 
   it('getDshConsoleOpen：缺省 false，落盘 true 后读到 true', async () => {
@@ -199,10 +206,11 @@ describe('uiStateStore 命名空间读取器（脏数据防御）', () => {
     // 基底已存开态（S1 三件套写入）：saveNotesViewActiveId 只带 activeId 补丁，
     // finalizeRecord 依 NESTED_UISTATE_SUBFIELDS 从内存基底回填 open——命名空间
     // 级浅合并（服务端整键替换）不丢开态（钉选丢失根因模式的防线兑现）。
-    // 基底经读取器预热（loadState 进 lastKnownAll，真实链路是 boot 先读后写）
+    // 基底经启动读取建立（loadState；P-20261225-1 读写分家后读取器不再建基线，
+    // 真实链路是 boot 先 loadState 后写）
     mockServerData({ local: { notesView: { open: true } } })
     const store = useUIStateStore()
-    await store.getNotesViewActiveId()
+    await store.loadState()
     await store.saveNotesViewActiveId('n-abc') // patchNamespaces 即时写，await 即已发出
     expect(vi.mocked(uiStateApi.patch)).toHaveBeenCalledWith(
       { local: { notesView: { open: true, activeId: 'n-abc' } } },
@@ -241,7 +249,7 @@ describe('uiStateStore 命名空间读取器（脏数据防御）', () => {
     // 从基底回填同族子键——notesView 命名空间整键替换不丢既有写作现场
     mockServerData({ local: { notesView: { open: true, activeId: 'n-abc' } } })
     const store = useUIStateStore()
-    await store.getNotesViewPresentation()
+    await store.loadState() // 基底经启动读取建立（读取器只读化，P-20261225-1）
     await store.saveNotesViewSidebarOpen(false)
     expect(vi.mocked(uiStateApi.patch)).toHaveBeenCalledWith(
       { local: { notesView: { open: true, activeId: 'n-abc', sidebarOpen: false } } },
@@ -457,6 +465,7 @@ describe('uiStateStore 保存语义（脏键 diff / 防抖 / PATCH）', () => {
       [{ id: 'g1', name: '前端', hostIds: ['h1'] }],
       true,
       false,
+      ['h1'],
     )
 
     expect(uiStateApi.patch).toHaveBeenCalledTimes(1)
@@ -465,6 +474,7 @@ describe('uiStateStore 保存语义（脏键 diff / 防抖 / PATCH）', () => {
     expect(payload.local?.remoteConsole).toEqual({
       tabs: [{ hostId: 'h1', sessionId: 's1', title: 'web' }],
       groups: [{ id: 'g1', name: '前端', hostIds: ['h1'] }],
+      rootOrder: ['h1'],
       open: true,
       sidebarCollapsed: false,
     })
@@ -475,12 +485,13 @@ describe('uiStateStore 保存语义（脏键 diff / 防抖 / PATCH）', () => {
     const store = useUIStateStore()
     // 无基底：open 缺席（首次使用场景，读取端 !! 归一 false）
     await store.saveRemoteConsoleState(
-      [{ hostId: 'h1', sessionId: 's1', title: 'web' }], [], true, false, false,
+      [{ hostId: 'h1', sessionId: 's1', title: 'web' }], [], true, false, [], false,
     )
     const bare = vi.mocked(uiStateApi.patch).mock.calls[0]![0] as AllState
     expect(bare.local?.remoteConsole).toEqual({
       tabs: [{ hostId: 'h1', sessionId: 's1', title: 'web' }],
       groups: [],
+      rootOrder: [],
       sidebarCollapsed: false,
     })
 
@@ -490,12 +501,13 @@ describe('uiStateStore 保存语义（脏键 diff / 防抖 / PATCH）', () => {
     await store.loadState()
     vi.mocked(uiStateApi.patch).mockClear()
     await store.saveRemoteConsoleState(
-      [{ hostId: 'h1', sessionId: 's1', title: 'web' }], [], false, false, false,
+      [{ hostId: 'h1', sessionId: 's1', title: 'web' }], [], false, false, [], false,
     )
     const backfilled = vi.mocked(uiStateApi.patch).mock.calls[0]![0] as AllState
     expect(backfilled.local?.remoteConsole).toEqual({
       tabs: [{ hostId: 'h1', sessionId: 's1', title: 'web' }],
       groups: [],
+      rootOrder: [],
       sidebarCollapsed: false,
       open: true, // 从基底回填，project 槽零影响
     })
@@ -640,6 +652,194 @@ describe('uiStateStore 保存语义（脏键 diff / 防抖 / PATCH）', () => {
   })
 })
 
+// ============== 读写分家（P-20261225-1）：读取不改写基线 ==============
+// 修复前的回归：loadState 被全部 get*State 读取器复用，每次读取整体替换
+// lastKnownAll——启动对齐（alignBaseline）之后的迟到读取（restoreShareManagerOnce
+// 链）会把基线改写成服务端状态：①服务端无记录时基线被清空，关页 diff 把全部
+// 键算作改动整包 PATCH；②服务端有记录时本页与记录不同的未改动值被当成本页
+// 变更随下次保存写回。两形态对应 e2e uistate-multitab.spec.ts，此处单元级钉死
+
+describe('uiStateStore 读写分家（P-20261225-1）：读取不改写基线', () => {
+  it('形态①：alignBaseline 后读取器运行且服务端无记录 → 关页零请求', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    mockServerData({}) // boot GET：服务端无记录（全新实例/数据面清空）
+    const store = useUIStateStore()
+    await store.loadState() // 启动读取建基线（空表）
+
+    // boot 恢复落定后的本页初始现实
+    const initial = {
+      instanceId: 'local',
+      projectId: 'p1',
+      layout: { sidePanelWidth: 280, bottomPanelHeight: 260, showSidePanel: true, showBottomPanel: false, sideView: 'files', bottomTab: 'git' },
+      editor: { openFiles: [], activeIndex: -1, splitOpen: false },
+    }
+    store.alignBaseline(initial as Parameters<typeof store.alignBaseline>[0])
+
+    // 启动对齐后的迟到读取（useLayoutShell boot 链 restoreShareManagerOnce →
+    // getShareManagerOpen/getDshConsoleOpen）：修复前经 loadState 把基线整体
+    // 替换成服务端空表，关页 diff 把全部键算作改动整包 PATCH
+    await store.getShareManagerOpen()
+    await store.getDshConsoleOpen()
+
+    // 本页零交互关页：初始值不外发
+    store.forceSaveCurrentState({ ...initial } as Parameters<typeof store.forceSaveCurrentState>[0])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('形态②：读取前他页已改写服务端记录 → 本页保存只发真实改动键', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    const restored = {
+      instanceId: 'local',
+      projectId: 'p1',
+      layout: { sidePanelWidth: 280, bottomPanelHeight: 260, showSidePanel: true, showBottomPanel: false, sideView: 'files', bottomTab: 'git' },
+      editor: { openFiles: ['a.ts'], activeIndex: 0, splitOpen: false },
+    }
+    mockServerData({ local: restored })
+    const store = useUIStateStore()
+    await store.loadState()
+    store.alignBaseline(restored as Parameters<typeof store.alignBaseline>[0])
+
+    // 他页在迟到读取发生前改写服务端记录（打开了 b.ts——本页启动未恢复出的值）
+    mockServerData({
+      local: { ...restored, editor: { openFiles: ['a.ts', 'b.ts'], activeIndex: 1, splitOpen: false } },
+    })
+    await store.getShareManagerOpen() // 修复前：基线被改写成服务端记录
+
+    // 本页只开一次底部面板（真实改动）：editor 与服务端记录不同但非本页改动，
+    // 不得被当成本页变更写回（写回即把他页打开的文件抹掉）
+    store.forceSaveCurrentState({
+      ...restored,
+      layout: { ...restored.layout, showBottomPanel: true },
+    } as Parameters<typeof store.forceSaveCurrentState>[0])
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1].body)) as AllState
+    expect(Object.keys(body.local!)).toEqual(['layout'])
+    expect((body.local!.layout as Record<string, unknown>).showBottomPanel).toBe(true)
+  })
+
+  it('回归锚：启动读取（loadInstanceState）仍建立基线', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    const base = {
+      instanceId: 'local',
+      layout: { sidePanelWidth: 460, bottomPanelHeight: 260, showSidePanel: true, showBottomPanel: false, sideView: 'files', bottomTab: 'git' },
+      notesView: { open: true },
+    }
+    mockServerData({ local: base })
+    const store = useUIStateStore()
+    // boot 接线入口（useLayoutShell deps.getInstanceState → loadInstanceState）
+    const state = await store.loadInstanceState()
+    expect(state?.notesView?.open).toBe(true)
+
+    // 基线在位：同状态关页零请求
+    store.forceSaveCurrentState({ ...base, instanceId: 'local' } as Parameters<typeof store.forceSaveCurrentState>[0])
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 基线在位：写入缺子键回填走基底（open 不被整键替换剥掉）
+    await store.saveNotesViewActiveId('n-abc')
+    expect(vi.mocked(uiStateApi.patch)).toHaveBeenCalledWith(
+      { local: { notesView: { open: true, activeId: 'n-abc' } } },
+      { silent: true },
+    )
+  })
+
+  it('即时写失败后的读取不冲掉乐观推进：关页兜底仍携带内存值（附带正收益）', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    mockServerData({})
+    const store = useUIStateStore()
+    await store.loadState()
+
+    vi.mocked(uiStateApi.patch).mockRejectedValueOnce(new Error('down'))
+    await store.saveEditorBookmarks({ p1: { 'a.ts': [1, 2] } }) // PATCH 失败 → unsentKeys（基底已乐观推进）
+
+    // 期间发生迟到读取：修复前把基线整体重锚回服务端值，composeRecord 从基底
+    // 取未达键旧值即丢改动；分家后乐观推进保留
+    mockServerData({ local: { layout: { sidePanelWidth: 460 } } })
+    await store.getShareManagerOpen()
+
+    store.forceSaveCurrentState({ projectId: 'p9' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1].body)) as AllState
+    expect(body.local?.projectId).toBe('p9')
+    expect(body.local?.bookmarks).toEqual({ p1: { 'a.ts': [1, 2] } })
+  })
+
+  it('读取后回填不回退：乐观推进的 pinnedDirs 不被迟到读取带回服务端旧值', async () => {
+    mockServerData({ local: { fileTree: { pinnedDirs: { p1: ['docs'] } } } })
+    const store = useUIStateStore()
+    await store.loadState()
+    await store.saveFileTreePinnedDirs({ p1: ['docs'], p2: ['new'] }) // 乐观推进（含本页新钉）
+
+    // 他页改写服务端记录 + 迟到读取：分家后基线不被带回服务端值
+    mockServerData({ local: { fileTree: { pinnedDirs: { p1: ['docs'] } } } })
+    await store.getFileTreePinnedDirs()
+
+    // 后续 collect 携带 fileTree 的保存：finalize 从基底回填的钉选=本页推进后的值
+    await store.saveCurrentState({ fileTree: { expandedDirs: [], selectedFile: '' } })
+    await vi.advanceTimersByTimeAsync(500)
+    const payload = vi.mocked(uiStateApi.patch).mock.calls.at(-1)![0] as AllState
+    expect(payload.local?.fileTree).toEqual({ expandedDirs: [], selectedFile: '', pinnedDirs: { p1: ['docs'], p2: ['new'] } })
+  })
+
+  it('他页新增钉选后本页重置布局/保存钉选：写端现读服务端记录，钉选不丢', async () => {
+    mockServerData({ local: { fileTree: { expandedDirs: ['src'], selectedFile: 'src/a.ts', pinnedDirs: { p1: ['docs'] } } } })
+    const store = useUIStateStore()
+    await store.loadState() // 本页基线：只有 p1 钉选
+
+    // 他页新增 p2 钉选写回服务端（本页基线不知道）
+    mockServerData({ local: { fileTree: { expandedDirs: ['src'], selectedFile: 'src/a.ts', pinnedDirs: { p1: ['docs'], p2: ['fresh'] } } } })
+
+    // 本页重置布局：修复前从基线拿钉选会把他页 p2 抹掉；分家后写前现读保全
+    await store.resetLayoutState({
+      layout: { sidePanelWidth: 280, bottomPanelHeight: 260, showSidePanel: true, showBottomPanel: false, sideView: 'files', bottomTab: 'git' },
+      fileTree: { expandedDirs: [], selectedFile: '' },
+    })
+    const resetPayload = vi.mocked(uiStateApi.patch).mock.calls.at(-1)![0] as AllState
+    expect(resetPayload.local?.fileTree).toEqual({ expandedDirs: [], selectedFile: '', pinnedDirs: { p1: ['docs'], p2: ['fresh'] } })
+
+    // 服务端接受重置补丁后的现实（mock 推进），本页保存钉选（FileTreeView.
+    // persistPins 先读后并写场景）：expandedDirs/selectedFile 取现读值不回潮
+    mockServerData({ local: { fileTree: { expandedDirs: [], selectedFile: '', pinnedDirs: { p1: ['docs'], p2: ['fresh'] } } } })
+    const all = await store.getFileTreePinnedDirs()
+    await store.saveFileTreePinnedDirs({ ...all, p3: ['mine'] })
+    const savePayload = vi.mocked(uiStateApi.patch).mock.calls.at(-1)![0] as AllState
+    expect(savePayload.local?.fileTree).toEqual({
+      expandedDirs: [],
+      selectedFile: '',
+      pinnedDirs: { p1: ['docs'], p2: ['fresh'], p3: ['mine'] },
+    })
+  })
+
+  it('首读建基线（非壳宿主）：基线缺席时读取器首读建立基线，回声写不剥对侧槽', async () => {
+    // e2e ui-scene-slots ⑤ 单元级对应：首页等非壳宿主无 loadState boot 接线，
+    // 场景槽恢复链的读取即页面首读——首读不建基线，恢复置开触发的回声写
+    //（usePanelLayout persistNotesViewOpen watch）缺回填源，notesView 整键替换
+    // 成 { homeOpen: true } 会把 project 槽 open 剥掉
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    mockServerData({ local: { notesView: { open: true } } })
+    const store = useUIStateStore()
+    await expect(store.getNotesViewOpen('home')).resolves.toBe(false) // home 槽缺席不恢复
+
+    // 回声写：open 由注册表从首读建立的基线回填，对侧槽不丢
+    await store.saveNotesViewOpen(true, 'home')
+    expect(vi.mocked(uiStateApi.patch)).toHaveBeenCalledWith(
+      { local: { notesView: { open: true, homeOpen: true } } },
+      { silent: true },
+    )
+
+    // 基线在位后迟到读取不改写（形态②防线在非壳宿主同样成立）：他页把 home 槽
+    // 改写为关，本页内存值不被带回，关页零请求
+    mockServerData({ local: { notesView: { open: true, homeOpen: false } } })
+    await store.getShareManagerOpen()
+    store.forceSaveCurrentState({ notesView: { open: true, homeOpen: true } } as Parameters<typeof store.forceSaveCurrentState>[0])
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
 // 文件树钉选（P-20261002-97）：fileTree.pinnedDirs 字段级保留——auto-save/
 // beforeunload 整命名空间携带 fileTree 时钉选必须从基底补回，否则任一写方
 // 都会把钉选抹掉
@@ -747,7 +947,7 @@ describe('主区视图持久化名单（应持久化键在位/临时态键不在
   // activeId）。回潮即红：新键漏登记注册表会在 satisfies 编译期先红，本名单钉
   // 「登记的面正确」这一运行时事实。
   it('应持久化键在位：视图开态族 + 笔记呈现态 + 活动篇 + 落点偏好', () => {
-    expect(NESTED_UISTATE_SUBFIELDS.remoteConsole).toEqual({ tabs: true, groups: true, open: true, sidebarCollapsed: true })
+    expect(NESTED_UISTATE_SUBFIELDS.remoteConsole).toEqual({ tabs: true, groups: true, rootOrder: true, open: true, sidebarCollapsed: true })
     // P-20261114-4-S2 分场景槽：dshConsole/notesView 开态键族各加 homeOpen 子字段
     // （open=project 槽 / homeOpen=home 槽）；remoteConsole 不分槽（open 唯一读端
     // 在项目页 bootstrap，槽天然 project 槽——首页 overlay persistState 不落 open）

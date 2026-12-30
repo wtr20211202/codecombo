@@ -25,10 +25,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// CheckUpdate 检查更新
+// CheckUpdate 检查更新。?force=1（P-20261223-5 S3）：版本面板手动「检查更新」
+// 带——走既有 skipCache 口（既不读正缓存、失败也不回落过期缓存），负缓存退避
+// 窗同样不生效，失败如实报错（响应体 checkError 携原文）。
+// 行为变更显式登记：手动检查失败由现行「静默回落旧缓存」变为「如实回错误」
+// ——前端 VersionPanel 已有 checkError 呈现分支
 func CheckUpdate(c *gin.Context) {
 	mgr := update.GetManager()
-	info, err := mgr.CheckUpdate(c.Request.Context(), buildVersion)
+	var info *update.ReleaseInfo
+	var err error
+	if c.Query("force") == "1" {
+		info, err = mgr.CheckUpdateWithCache(c.Request.Context(), buildVersion, true)
+	} else {
+		info, err = mgr.CheckUpdate(c.Request.Context(), buildVersion)
+	}
 	if err != nil {
 		// 检查失败细分（beta.2 误报实锚）：曾把一切错误吞成 hasUpdate:false，
 		// 前端再依「分发源字段为空」猜成「未配置更新源」——stable 通道只有

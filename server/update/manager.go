@@ -100,6 +100,16 @@ type Manager struct {
 	// sourceGen 换源代际（SetSource 递增）：拉取期间被换源时旧源结果不落缓存。
 	// 用代际而非比较 source 接口值——不可比较的动态类型做 == 会运行时 panic
 	sourceGen uint64
+
+	// 负缓存（P-20261223-5 S3）：出网失败记账——GitHub 不可达时每个过期窗口
+	// 都重付一次完整拨号失败时长（客户端上限 30s），退避窗内的检查直接回上次
+	// 结论不出网。lastFailAt/lastErr/failStreak 全部持 m.mu 访问
+	lastFailAt time.Time
+	lastErr    string
+	failStreak int
+	// fetchDone 在途出网信号（nil=无在途出网）：并发未命中单飞——后到者等在途
+	// 出网收尾后重评缓存/负缓存结论，不各付一次拨号
+	fetchDone chan struct{}
 }
 
 var (
@@ -126,7 +136,9 @@ func GetManager() *Manager {
 // 换源即清版本缓存：缓存的 ReleaseInfo 属于旧源/旧通道——切预发布通道或改
 // 分发源后若仍沿用最长 1h 的旧结果，「保存即生效」就只是表面生效（旧缓存同样
 // 会把旧源的伴随拉取失败原因带过来，P-20261109-9）。sourceGen 递增让拉取途中
-// 被换源的旧源结果不再回写缓存（见 CheckUpdateWithCache）
+// 被换源的旧源结果不再回写缓存（见 CheckUpdateWithCache）。
+// 负缓存同源同命（P-20261223-5 S3）：失败记忆属于旧源，换源后新源是否可达
+// 未知，不带着旧源的退避窗压制新源的检查
 func (m *Manager) SetSource(source UpdateSource) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,6 +146,9 @@ func (m *Manager) SetSource(source UpdateSource) {
 	m.sourceGen++
 	m.cachedInfo = nil
 	m.cachedAt = time.Time{}
+	m.lastFailAt = time.Time{}
+	m.lastErr = ""
+	m.failStreak = 0
 }
 
 // Source 返回当前更新源（nil=未装配）——诊断与测试消费
@@ -170,10 +185,33 @@ func (m *Manager) CheckUpdate(ctx context.Context, currentVersion string) (*Rele
 	return m.CheckUpdateWithCache(ctx, currentVersion, false)
 }
 
+// 负缓存退避窗（P-20261223-5 S3）：10 分钟起、连续失败逐次翻倍、6 小时封顶
+const (
+	negCacheBase = 10 * time.Minute
+	negCacheMax  = 6 * time.Hour
+)
+
+// negBackoffWindow 连续失败 streak 次对应的负缓存窗：10min、20min、40min…6h
+// 封顶。循环而非移位——streak 巨大时移位溢出，循环按封顶截断天然有界
+func negBackoffWindow(streak int) time.Duration {
+	w := negCacheBase
+	for i := 1; i < streak && w < negCacheMax; i++ {
+		w *= 2
+	}
+	if w > negCacheMax {
+		w = negCacheMax
+	}
+	return w
+}
+
 // CheckUpdateWithCache 检查更新，可选跳过缓存。skipCache=true 是「要实时结果」：
-// 既不读缓存，拉取失败也不回落过期缓存而是如实返回错误（P-20261109-9 伴随
-// 重拉的调用方据此区分「重拉成功」与「重拉本身失败」——回落旧缓存会把旧的
-// 失败原因冒充成新结果透出）
+// 既不读缓存（正缓存与负缓存都不读），拉取失败也不回落过期缓存而是如实返回
+// 错误（P-20261109-9 伴随重拉的调用方据此区分「重拉成功」与「重拉本身失败」
+// ——回落旧缓存会把旧的失败原因冒充成新结果透出）。
+// 负缓存（P-20261223-5 S3）：出网失败记 lastFailAt/lastErr/failStreak，退避窗
+// 内（10 分钟起、逐次翻倍、6 小时封顶）的检查直接回上次结论不出网——有缓存
+// 回缓存（stale-on-error 同语义）、无缓存直接回上次错误；并发未命中单飞共享
+// 同一次出网
 func (m *Manager) CheckUpdateWithCache(ctx context.Context, currentVersion string, skipCache bool) (*ReleaseInfo, error) {
 	m.mu.Lock()
 	// 在途更新不被检查覆写（P-20261109-10）：否则下方 Checking→Idle 收尾会把
@@ -183,10 +221,6 @@ func (m *Manager) CheckUpdateWithCache(ctx context.Context, currentVersion strin
 	if !m.status.InFlight() {
 		m.status = StatusChecking
 	}
-	// 源与缓存锁内取快照（P-20261109-9）：拉取不持锁（网络慢），期间 SetSource
-	// 可能换源清缓存——用快照判定，回写前再按代际核对
-	source, gen := m.source, m.sourceGen
-	cached, cachedAt, ttl := m.cachedInfo, m.cachedAt, m.cacheDuration
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -196,28 +230,84 @@ func (m *Manager) CheckUpdateWithCache(ctx context.Context, currentVersion strin
 		m.mu.Unlock()
 	}()
 
+	for {
+		m.mu.Lock()
+		cached, cachedAt, ttl := m.cachedInfo, m.cachedAt, m.cacheDuration
+		// 缓存命中（未过期且不强制跳过）
+		if !skipCache && cached != nil && time.Since(cachedAt) < ttl {
+			m.mu.Unlock()
+			return cached, nil
+		}
+		// 负缓存：出网失败退避窗内直接回上次结论——有缓存回缓存（stale-on-error
+		// 同语义）、无缓存直接回上次错误；不再每个过期窗口都重付一次完整拨号
+		// 失败时长。skipCache 不读负缓存（要实时结果的调用方绕过退避窗）
+		if !skipCache && m.lastErr != "" && time.Since(m.lastFailAt) < negBackoffWindow(m.failStreak) {
+			if cached != nil {
+				m.mu.Unlock()
+				return cached, nil
+			}
+			err := errors.New(m.lastErr)
+			m.mu.Unlock()
+			return nil, err
+		}
+		// 并发未命中单飞：已有在途出网就等它收尾后重评结论（成功落正缓存/失败
+		// 落负缓存，重评即命中）——不各付一次完整拨号。等过一轮仍无结论（换源
+		// 清缓存等极端）才自己出网
+		if m.fetchDone != nil {
+			done := m.fetchDone
+			m.mu.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		// 本调用成为出网者：锁内登记在途信号（等待者据此共享这一次出网），
+		// 源快照与登记同一临界区——判定与登记之间不留竞态窗口
+		source, gen := m.source, m.sourceGen
+		done := make(chan struct{})
+		m.fetchDone = done
+		m.mu.Unlock()
+
+		info, err := m.fetchAndRecord(ctx, source, gen)
+		m.fetchFinish(done)
+		if err != nil && !skipCache {
+			// 请求失败时返回过期缓存（既有 stale-on-error 语义；skipCache 调用方
+			// 要实时结果，不回落）。负缓存窗内的后续调用同样回缓存/上次错误，
+			// 见上方负缓存分支——本回落只作用于「这次失败本身」的调用方
+			m.mu.Lock()
+			cached := m.cachedInfo
+			m.mu.Unlock()
+			if cached != nil {
+				return cached, nil
+			}
+		}
+		return info, err
+	}
+}
+
+// fetchAndRecord 真正出网拉取（不持锁——网络慢）并记账：成功写正缓存（换源
+// 代际不符不写）并清负缓存；失败记负缓存（failStreak 升档，退避窗随之翻倍）。
+// 源未装配属配置错误非网络失败，不记负缓存
+func (m *Manager) fetchAndRecord(ctx context.Context, source UpdateSource, gen uint64) (*ReleaseInfo, error) {
 	if source == nil {
 		// 稳定原文收口 errmarkers 注册表（P-20261004-29）：api/system/update.go
 		// 的 404 响应同串双发射点
 		return nil, errors.New(errmarkers.UpdateSourceNotConfigured)
 	}
-
-	// 缓存命中（未过期且不强制跳过）
-	if !skipCache && cached != nil && time.Since(cachedAt) < ttl {
-		return cached, nil
-	}
-
 	platform, arch := DetectPlatform()
 	// 更新尝试边界探测挂点（P-20261110-1 S6）：真要出网取数时探测一次系统代理
-	// （开关关零探测；上方缓存命中不出网即不探测），本次检查的全部请求（release
-	// 端点 + 伴随资产及其 302 跳）共用这份快照——选路热路径不再探测
+	// （开关关零探测；缓存/负缓存命中不出网即不探测），本次检查的全部请求
+	//（release 端点 + 伴随资产及其 302 跳）共用这份快照——选路热路径不再探测
 	refreshSystemProxyDetection(ctx)
 	info, err := source.FetchLatest(ctx, platform, arch)
 	if err != nil {
-		// 请求失败时返回过期缓存（skipCache 调用方要实时结果，不回落）
-		if !skipCache && cached != nil {
-			return cached, nil
-		}
+		m.mu.Lock()
+		m.lastFailAt = time.Now()
+		m.lastErr = err.Error()
+		m.failStreak++
+		m.mu.Unlock()
 		return nil, err
 	}
 
@@ -228,8 +318,25 @@ func (m *Manager) CheckUpdateWithCache(ctx context.Context, currentVersion strin
 		m.cachedInfo = info
 		m.cachedAt = time.Now()
 	}
+	// 出网成功即清负缓存：源可达这一事实与代际无关——刚拉到结果说明退避的
+	// 失败记忆已过时（gen 不符时正缓存虽不写，失败记忆同样不保留）
+	m.lastFailAt = time.Time{}
+	m.lastErr = ""
+	m.failStreak = 0
 	m.mu.Unlock()
 	return info, nil
+}
+
+// fetchFinish 在途出网收尾：清在途标记 + 关信号——等待者醒来重评结论。
+// 先清后关：收尾到关闭之间新到的调用看到 fetchDone==nil 会自己出网，不会
+// 等在一个即将关闭的旧信号上空转
+func (m *Manager) fetchFinish(done chan struct{}) {
+	m.mu.Lock()
+	if m.fetchDone == done {
+		m.fetchDone = nil
+	}
+	m.mu.Unlock()
+	close(done)
 }
 
 // ErrNpmManaged npm 分发形态拒绝自更新（stable 文本进 errmarkers 注册表，
